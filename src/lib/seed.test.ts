@@ -60,8 +60,8 @@ afterEach(() => state.sqlite.close())
 describe('SQLite migration regressions', () => {
   it('upgrades empty and reordered days using live lift identity', () => {
     fixture()
-    migration('011_knee_resilience_revision')
-    migration('012_add_landmine_press')
+    migration('011_knee_resilience_revision_fixed')
+    migration('012_add_landmine_press_fixed')
     expect(rows("SELECT exercise_key, day_id FROM exercises WHERE exercise_key IN ('spanish_squat_iso', 'side_lying_abd', 'landmine_press') ORDER BY exercise_key")).toEqual([
       { exercise_key: 'landmine_press', day_id: 'ohp' },
       { exercise_key: 'side_lying_abd', day_id: 'ohp' },
@@ -70,8 +70,8 @@ describe('SQLite migration regressions', () => {
     expect(rows("SELECT * FROM exercises WHERE day_id = 'empty'")).toEqual([])
     expect(rows("SELECT exercise_index FROM exercises WHERE exercise_key = 'side_lying_abd'")).toEqual([{ exercise_index: 10 }])
     const snapshot = rows('SELECT * FROM exercises ORDER BY id')
-    migration('011_knee_resilience_revision')
-    migration('012_add_landmine_press')
+    migration('011_knee_resilience_revision_fixed')
+    migration('012_add_landmine_press_fixed')
     expect(rows('SELECT * FROM exercises ORDER BY id')).toEqual(snapshot)
   })
 
@@ -80,8 +80,8 @@ describe('SQLite migration regressions', () => {
     state.sqlite.exec(scenario === 'archived lifts'
       ? "UPDATE exercises SET archived_at = '2026-01-01' WHERE id IN ('o', 's')"
       : 'UPDATE programs SET source_template_id = NULL')
-    migration('011_knee_resilience_revision')
-    migration('012_add_landmine_press')
+    migration('011_knee_resilience_revision_fixed')
+    migration('012_add_landmine_press_fixed')
     expect(rows('SELECT COUNT(*) AS n FROM exercises')).toEqual([{ n: 4 }])
   })
 
