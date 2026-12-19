@@ -35,9 +35,10 @@ export function SetRow({
   onClear,
 }: SetRowProps) {
   const [confirmClear, setConfirmClear] = useState(false)
+  const [emptyLoad, setEmptyLoad] = useState(false)
 
   const isCompleted = logState?.isCompleted ?? false
-  const displayWeight = mode?.repsOnly ? 0 : logState?.weight ?? set.weight
+  const displayWeight = mode?.repsOnly || emptyLoad ? 0 : logState?.weight ?? set.weight
   const displayReps = logState?.reps ?? set.reps
   const hasData = logState !== undefined && (logState.weight != null || logState.reps != null)
 
@@ -47,7 +48,7 @@ export function SetRow({
         <div className="flex items-center justify-center gap-2 p-[5px_6px] rounded-[5px] bg-danger/[0.09]">
           <span className="text-[17px] text-danger font-semibold">Clear?</span>
           <button
-            onClick={() => { onClear(exerciseId, set.index); setConfirmClear(false) }}
+            onClick={() => { onClear(exerciseId, set.index); setEmptyLoad(false); setConfirmClear(false) }}
             className="bg-danger border-none rounded-[5px] text-white px-3 py-1 text-[17px] font-semibold cursor-pointer min-h-[44px]"
           >
             Yes
@@ -74,6 +75,7 @@ export function SetRow({
         <button
           onClick={() => {
             hapticLight()
+            setEmptyLoad(false)
             onToggleComplete(exerciseId, set.index, displayWeight, displayReps)
           }}
           className={`min-w-[44px] min-h-[44px] flex items-center justify-center cursor-pointer shrink-0`}
@@ -105,15 +107,19 @@ export function SetRow({
         {mode?.repsOnly ? <span className="flex-1 text-muted">Reps</span> : <>
         <div className="min-w-0 flex-1 flex items-center gap-0.5">
           {mode?.bodyweight && <button disabled={isCompleted}
-            onClick={() => onWeightChange(exerciseId, set.index, '0')}
+            onClick={() => { setEmptyLoad(false); onWeightChange(exerciseId, set.index, '0') }}
             className="min-h-[44px] min-w-[44px] text-muted aria-pressed:text-accent active:text-accent"
             aria-pressed={displayWeight === 0}>BW</button>}
           <input
             aria-label={mode?.bodyweight ? 'Added pounds' : 'Weight in pounds'}
             type="text"
             inputMode="decimal"
-            value={displayWeight ?? ''}
-            onChange={(e) => onWeightChange(exerciseId, set.index, e.target.value)}
+            value={emptyLoad ? '' : displayWeight}
+            onChange={(e) => {
+              const blank = !!mode?.bodyweight && e.target.value === ''
+              setEmptyLoad(blank)
+              onWeightChange(exerciseId, set.index, blank ? '0' : e.target.value)
+            }}
             onFocus={(e) => e.currentTarget.select()}
             readOnly={isCompleted}
             className={`min-w-0 w-full bg-bg border border-border rounded px-1.5 py-2 text-[18px] font-mono text-right outline-none ${

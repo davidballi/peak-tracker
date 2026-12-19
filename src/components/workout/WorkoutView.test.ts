@@ -39,6 +39,8 @@ const button = (text: string) => {
 const render = async () => { await act(async () => root.render(h(WorkoutView, props))) }
 
 beforeEach(() => {
+  const storage = new Map<string, string>()
+  vi.stubGlobal('localStorage', { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) })
   Object.assign(globalThis, { IS_REACT_ACT_ENVIRONMENT: true })
   db.select.mockReset().mockImplementation(async (sql: string) => sql.includes('FROM workout_logs') ? [{ id: 'workout' }] : [])
   db.execute.mockReset().mockResolvedValue({ rowsAffected: 1 })
@@ -54,6 +56,7 @@ beforeEach(() => {
   }
 })
 afterEach(async () => {
+  vi.unstubAllGlobals()
   await act(async () => root.unmount())
   await resetWorkoutSessionCache()
   container.remove()
@@ -91,6 +94,8 @@ describe('workout display and progression in React', () => {
     expect(container.textContent).toContain('Finish · Round 3/3')
     expect(container.querySelectorAll('input')).toHaveLength(12)
     await act(async () => button('Skip').click())
+    await act(async () => root.render(null))
+    await render()
     expect(container.querySelectorAll('input')).toHaveLength(10)
     await act(async () => button('✓').click())
     expect(container.textContent).toContain('20% complete')
@@ -98,8 +103,6 @@ describe('workout display and progression in React', () => {
 
   it('keeps elapsed workout time across navigation and pauses per workout', async () => {
     props.sourceTemplateId = '531-athletic-v1'
-    const storage = new Map<string, string>()
-    vi.stubGlobal('localStorage', { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) })
     const now = vi.spyOn(Date, 'now').mockReturnValue(100000)
     try {
       await render()
@@ -111,7 +114,6 @@ describe('workout display and progression in React', () => {
       expect(container.textContent).toContain('01:30')
     } finally {
       now.mockRestore()
-      vi.unstubAllGlobals()
     }
   })
 
@@ -139,6 +141,21 @@ describe('workout display and progression in React', () => {
     await act(async () => button('✓').click())
     expect(db.execute.mock.calls.find(([sql]) => sql.includes('INTO set_logs'))?.[1].slice(2, 6))
       .toEqual(['dips', 0, 0, 5])
+  })
+
+  it('lets the lifter erase a prior load and log BW instead', async () => {
+    props.sourceTemplateId = '531-athletic-v1'
+    props.days[0].exercises = [{ ...exercise, isWave: false, exerciseKey: 'dips', defaultWeight: 25 }]
+    await render()
+    const input = container.querySelector<HTMLInputElement>('[aria-label="Added pounds"]')!
+    expect(input.value).toBe('25')
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, '')
+      input.dispatchEvent(new Event('input', { bubbles: true }))
+    })
+    expect(input.value).toBe('')
+    await act(async () => button('✓').click())
+    expect(db.execute.mock.calls.at(-1)?.[1].slice(4)).toEqual([0, 5, 1])
   })
 
   it('hides defaults and blocks progression until parent maxima are ready, then updates from the parent', async () => {

@@ -154,13 +154,25 @@ function WorkoutViewContent({
   const athletic = sourceTemplateId === ATHLETIC_ID
   const [choices, setChoices] = useState<Record<string, Record<string, string>>>({})
   const session = workoutLogId ?? ''
+  const choiceKey = `forge:choices:${session}`
+  const sessionChoices = useMemo<Record<string, string>>(() => {
+    if (!athletic || !session) return {}
+    if (choices[session]) return choices[session]
+    try {
+      return JSON.parse(localStorage.getItem(choiceKey) ?? '{}') ?? {}
+    } catch {
+      return {}
+    }
+  }, [athletic, session, choices, choiceKey])
   const slots = useMemo(() => athletic
-    ? athleticSlots(day.exercises, blockNum, currentWeek, choices[session] ?? {}, setLogs)
+    ? athleticSlots(day.exercises, blockNum, currentWeek, sessionChoices, setLogs)
     : day.exercises.map(exercise => ({
       id: exercise.id, options: [exercise], locked: false, canSkip: false, skipped: false, exercise,
-    })), [athletic, day.exercises, blockNum, currentWeek, choices, session, setLogs])
+    })), [athletic, day.exercises, blockNum, currentWeek, sessionChoices, setLogs])
   function choose(slot: string, id: string) {
-    setChoices(prev => ({ ...prev, [session]: { ...prev[session], [slot]: id } }))
+    const next = { ...sessionChoices, [slot]: id }
+    setChoices(prev => ({ ...prev, [session]: next }))
+    try { localStorage.setItem(choiceKey, JSON.stringify(next)) } catch { /* In-memory only. */ }
   }
 
   const exerciseSetsInfo = useMemo(
@@ -219,7 +231,7 @@ function WorkoutViewContent({
   function card(ex: ExerciseWithWave, round?: number) {
     return (
       <ExerciseCard
-        key={ex.id}
+        key={`${session}:${ex.id}`}
         exercise={ex}
         athletic={athletic}
         round={round}
