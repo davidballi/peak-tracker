@@ -153,6 +153,23 @@ describe('SQLite migration regressions', () => {
 })
 
 describe('SQLite transaction contract', () => {
+  it('adds Athletic on upgrade and forks separate movements with four initial maxes', async () => {
+    fixture()
+    await seedIfNeeded()
+    await seedIfNeeded()
+    expect(rows('SELECT id FROM programs WHERE is_active = 1')).toEqual([{ id: 'p' }])
+    await forkTemplate('531-athletic-v1')
+    expect(rows(`SELECT exercise_key, value FROM training_maxes t JOIN exercises e ON e.id = t.exercise_id
+      JOIN days d ON d.id = e.day_id ORDER BY d.day_index`)).toEqual([
+      { exercise_key: 'squat', value: 280 }, { exercise_key: 'bench', value: 220 },
+      { exercise_key: 'deadlift', value: 290 }, { exercise_key: 'ohp', value: 125 },
+    ])
+    expect(rows('SELECT * FROM wave_week_sets')).toHaveLength(48)
+    expect(rows("SELECT DISTINCT id FROM exercises WHERE exercise_key IN ('leg_curl','rdl')")).toHaveLength(2)
+    expect(rows("SELECT sets, reps FROM exercises WHERE exercise_key IN ('db_curl','hammer_curl')"))
+      .toEqual([{ sets: 2, reps: 12 }, { sets: 2, reps: 12 }])
+  })
+
   it('rolls back all templates on a late seed failure and retries cleanly', async () => {
     state.sqlite.exec(`CREATE TRIGGER fail_seed BEFORE INSERT ON wave_week_set_templates BEGIN SELECT RAISE(ABORT, 'injected'); END`)
     await expect(seedIfNeeded()).rejects.toThrow('injected')

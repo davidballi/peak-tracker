@@ -1,4 +1,5 @@
 import type { ProgramTemplate } from '../types/template'
+import { ATHLETIC_ID } from './athletic'
 
 /**
  * Wave Periodization template — default 4-day program.
@@ -234,6 +235,118 @@ export const FIVE_THREE_ONE_TEMPLATE: ProgramTemplate = {
         { id: '531_ohp_bbb', name: 'OHP (BBB 5x10)', category: 'acc', sets: 5, reps: 10, defaultWeight: 80, note: 'Boring But Big. 50-60% TM.' },
         { id: '531_chinup', name: 'Chin-ups', category: 'acc', sets: 5, reps: 10, defaultWeight: 0, note: '' },
         { id: '531_face_pull', name: 'Face Pull', category: 'acc', sets: 5, reps: 15, defaultWeight: 0, note: '' },
+      ],
+    },
+  ],
+}
+
+const FIVE_THREE_ONE_WAVE_WEEKS = [
+  { label: 'Wk1 (5s)', sets: [{ reps: 5, pct: 0.65 }, { reps: 5, pct: 0.75 }, { reps: 5, pct: 0.85 }] },
+  { label: 'Wk2 (3s)', sets: [{ reps: 3, pct: 0.70 }, { reps: 3, pct: 0.80 }, { reps: 3, pct: 0.90 }] },
+  { label: 'Wk3 (1s)', sets: [{ reps: 5, pct: 0.75 }, { reps: 3, pct: 0.85 }, { reps: 1, pct: 0.95 }] },
+  { label: 'Wk4 (deload)', sets: [{ reps: 5, pct: 0.40 }, { reps: 5, pct: 0.50 }, { reps: 5, pct: 0.60 }] },
+]
+
+const FIVE_THREE_ONE_WARMUP = [
+  { reps: 5, pct: 0.40 },
+  { reps: 5, pct: 0.50 },
+  { reps: 3, pct: 0.60 },
+]
+
+/**
+ * 5/3/1 Athletic template.
+ * 4 days/week: Squat, Bench, Deadlift, OHP with 5/3/1 wave progression
+ * and athletic accessories (jumps, single-leg, rows, supersets).
+ */
+export const ATHLETIC_TEMPLATE: ProgramTemplate = {
+  id: ATHLETIC_ID,
+  name: '5/3/1 Athletic',
+  author: 'Forge',
+  description: '30–45 min · Four days using Wendler’s 5/3/1. Three 4-week blocks, optional jumps and gym/home swaps. Starting TMs (lb): squat 280, bench 220, deadlift 290, OHP 125. Adjust before lifting.',
+  days: [
+    {
+      id: 'athletic_day1',
+      name: 'Day 1',
+      subtitle: 'Squat Day',
+      focus: 'Squat + Lower',
+      exercises: [
+        { id: 'box_jump', name: 'Box Jump', category: 'tech', sets: 3, reps: 3, defaultWeight: 0, note: 'Low box, step down. Jump only if pain-free.' },
+        {
+          id: 'squat', name: 'Back Squat', category: 'absolute', sets: 0, reps: 0, defaultWeight: 0, note: '', isWave: true,
+          wave: {
+            warmup: FIVE_THREE_ONE_WARMUP,
+            weeks: FIVE_THREE_ONE_WAVE_WEEKS,
+            baseMax: 280,
+          },
+        },
+        { id: 'pistol', name: 'Pistol Squat', category: 'acc', sets: 2, reps: 5, defaultWeight: 0, note: 'Assisted, comfortable ROM. 5 reps per leg.' },
+        { id: 'step_up', name: 'Step-Up', category: 'acc', sets: 2, reps: 5, defaultWeight: 0, note: 'Comfortable box height. 5 reps per leg.' },
+        { id: 'leg_curl', name: 'Leg Curl', category: 'acc', sets: 3, reps: 12, defaultWeight: 0, note: 'Controlled tempo.' },
+        { id: 'rdl', name: 'Romanian Deadlift', category: 'acc', sets: 3, reps: 8, defaultWeight: 0, note: 'Barbell. Hinge at hips, slight knee bend.' },
+        { id: 'band_walk', name: 'Band Walk', category: 'acc', sets: 2, reps: 12, defaultWeight: 0, note: 'Keep tension on band. 12 reps per side.' },
+      ],
+    },
+    {
+      id: 'athletic_day2',
+      name: 'Day 2',
+      subtitle: 'Bench Day',
+      focus: 'Bench Press + Push',
+      exercises: [
+        {
+          id: 'bench', name: 'Bench Press', category: 'absolute', sets: 0, reps: 0, defaultWeight: 0, note: '', isWave: true,
+          wave: {
+            warmup: FIVE_THREE_ONE_WARMUP,
+            weeks: FIVE_THREE_ONE_WAVE_WEEKS,
+            baseMax: 220,
+          },
+        },
+        { id: 'dips', name: 'Dips', category: 'acc', sets: 3, reps: 6, defaultWeight: 0, note: '6-10 reps. BW or added weight, slight forward lean.' },
+        { id: 'incline_db', name: 'Incline DB Press', category: 'acc', sets: 3, reps: 8, defaultWeight: 0, note: '8-12 reps. Control the descent.' },
+        { id: 'cable_fly', name: 'Cable Fly', category: 'acc', sets: 2, reps: 12, defaultWeight: 0, note: '12-15 reps. Optional finisher. Squeeze at center.' },
+        { id: 'push_up', name: 'Push-Up', category: 'acc', sets: 2, reps: 12, defaultWeight: 0, note: '12-15 reps. Full ROM, maintain rigid plank.' },
+      ],
+    },
+    {
+      id: 'athletic_day3',
+      name: 'Day 3',
+      subtitle: 'Deadlift Day',
+      focus: 'Deadlift + Pull',
+      exercises: [
+        { id: 'broad_jump', name: 'Broad Jump', category: 'tech', sets: 3, reps: 3, defaultWeight: 0, note: 'Submaximal effort, stick landing. Jump only if pain-free.' },
+        {
+          id: 'deadlift', name: 'Deadlift', category: 'absolute', sets: 0, reps: 0, defaultWeight: 0, note: '', isWave: true,
+          wave: {
+            warmup: FIVE_THREE_ONE_WARMUP,
+            weeks: FIVE_THREE_ONE_WAVE_WEEKS,
+            baseMax: 290,
+          },
+        },
+        { id: 'lat_pulldown', name: 'Lat Pulldown', category: 'acc', sets: 3, reps: 8, defaultWeight: 0, note: '8-12 reps. Pull to upper chest, squeeze lats.' },
+        { id: 'pull_up', name: 'Pull-Up', category: 'acc', sets: 3, reps: 8, defaultWeight: 0, note: '8-12 reps. Full hang to chin over bar.' },
+        { id: 'chest_row', name: 'Chest-Supported Row', category: 'acc', sets: 3, reps: 8, defaultWeight: 0, note: '8-12 reps. Squeeze shoulder blades.' },
+        { id: 'db_row', name: 'Dumbbell Row', category: 'acc', sets: 3, reps: 8, defaultWeight: 0, note: '8-12 reps per side. Flat back, pull to hip.' },
+        { id: 'face_pull', name: 'Face Pull', category: 'acc', sets: 2, reps: 15, defaultWeight: 0, note: '2x15. External rotation, pull to eye level.' },
+        { id: 'band_pull', name: 'Band Pull-Apart', category: 'acc', sets: 2, reps: 15, defaultWeight: 0, note: '2x15. Straight arms, squeeze upper back.' },
+      ],
+    },
+    {
+      id: 'athletic_day4',
+      name: 'Day 4',
+      subtitle: 'OHP Day',
+      focus: 'OHP + Arms',
+      exercises: [
+        {
+          id: 'ohp', name: 'OHP', category: 'absolute', sets: 0, reps: 0, defaultWeight: 0, note: '', isWave: true,
+          wave: {
+            warmup: FIVE_THREE_ONE_WARMUP,
+            weeks: FIVE_THREE_ONE_WAVE_WEEKS,
+            baseMax: 125,
+          },
+        },
+        { id: 'landmine_rotation', name: 'Landmine Rotation', category: 'acc', sets: 3, reps: 6, defaultWeight: 0, note: 'Pivot hips and feet, brace core.' },
+        { id: 'lateral_raise', name: 'Lateral Raise', category: 'ss', sets: 3, reps: 12, defaultWeight: 0, note: '12-15 reps. Paired with DB Curl. Lead with elbows.' },
+        { id: 'db_curl', name: 'Dumbbell Curl', category: 'ss', sets: 2, reps: 12, defaultWeight: 0, note: 'Paired with lateral raises. Supinate at top.' },
+        { id: 'hammer_curl', name: 'Hammer Curl', category: 'acc', sets: 2, reps: 12, defaultWeight: 0, note: 'Neutral grip, controlled tempo.' },
       ],
     },
   ],

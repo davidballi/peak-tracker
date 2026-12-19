@@ -1,7 +1,7 @@
 import { v4 as uuid } from 'uuid'
 import type Database from '@tauri-apps/plugin-sql'
 import { withTransaction } from './db'
-import { PEAK_STRENGTH_TEMPLATE, FIVE_THREE_ONE_TEMPLATE } from './templates'
+import { PEAK_STRENGTH_TEMPLATE, FIVE_THREE_ONE_TEMPLATE, ATHLETIC_TEMPLATE } from './templates'
 import type { ProgramTemplate, TemplateExercise } from '../types/template'
 import type { GeneratedProgram } from './program-generator'
 import { insertDefaultWaveConfig } from './wave-defaults'
@@ -266,20 +266,11 @@ export function seedIfNeeded(): Promise<void> {
 
 async function _seedIfNeeded(db: Database): Promise<void> {
 
-  const existing1 = await db.select<Array<{ id: string }>>(
-    `SELECT id FROM program_templates WHERE id = ?`,
-    [PEAK_STRENGTH_TEMPLATE.id],
-  )
-  if (existing1.length === 0) {
-    await seedTemplate(db, PEAK_STRENGTH_TEMPLATE)
-  }
-
-  const existing2 = await db.select<Array<{ id: string }>>(
-    `SELECT id FROM program_templates WHERE id = ?`,
-    [FIVE_THREE_ONE_TEMPLATE.id],
-  )
-  if (existing2.length === 0) {
-    await seedTemplate(db, FIVE_THREE_ONE_TEMPLATE)
+  for (const template of [PEAK_STRENGTH_TEMPLATE, FIVE_THREE_ONE_TEMPLATE, ATHLETIC_TEMPLATE]) {
+    const existing = await db.select<Array<{ id: string }>>(
+      `SELECT id FROM program_templates WHERE id = ?`, [template.id],
+    )
+    if (!existing.length) await seedTemplate(db, template)
   }
 
   // Rename "Peak Strength" → "Wave Periodization" in existing data
