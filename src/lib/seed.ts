@@ -1,5 +1,6 @@
 import { v4 as uuid } from 'uuid'
-import { getDb, withWriteLock } from './db'
+import type Database from '@tauri-apps/plugin-sql'
+import { withTransaction } from './db'
 import { PEAK_STRENGTH_TEMPLATE, FIVE_THREE_ONE_TEMPLATE } from './templates'
 import type { ProgramTemplate, TemplateExercise } from '../types/template'
 import type { GeneratedProgram } from './program-generator'
@@ -10,8 +11,7 @@ import { insertDefaultWaveConfig } from './wave-defaults'
  * Uses deterministic IDs so that double-calls (e.g. React StrictMode)
  * produce identical rows and INSERT OR IGNORE is truly idempotent.
  */
-async function seedTemplate(template: ProgramTemplate): Promise<void> {
-  const db = await getDb()
+async function seedTemplate(db: Database, template: ProgramTemplate): Promise<void> {
 
   await db.execute(
     `INSERT OR IGNORE INTO program_templates (id, name, author, description, days_per_week) VALUES (?, ?, ?, ?, ?)`,
@@ -69,11 +69,10 @@ async function seedTemplate(template: ProgramTemplate): Promise<void> {
  * Returns the new program ID.
  */
 export function forkTemplate(templateId: string): Promise<string> {
-  return withWriteLock(() => _forkTemplate(templateId))
+  return withTransaction((db) => _forkTemplate(db, templateId))
 }
 
-async function _forkTemplate(templateId: string): Promise<string> {
-  const db = await getDb()
+async function _forkTemplate(db: Database, templateId: string): Promise<string> {
   const programId = uuid()
 
   // Get template info
@@ -82,10 +81,6 @@ async function _forkTemplate(templateId: string): Promise<string> {
     [templateId],
   )
   if (templates.length === 0) throw new Error(`Template ${templateId} not found`)
-
-  // Note: tauri-plugin-sql uses a connection pool, so BEGIN TRANSACTION
-  // doesn't work (queries land on different pool connections). The
-  // withWriteLock() wrapper prevents concurrent JS callers instead.
 
   // Deactivate all existing programs
   await db.execute(`UPDATE programs SET is_active = 0`)
@@ -196,11 +191,10 @@ async function _forkTemplate(templateId: string): Promise<string> {
  * Returns the new program ID.
  */
 export function createProgramFromBuilder(program: GeneratedProgram): Promise<string> {
-  return withWriteLock(() => _createProgramFromBuilder(program))
+  return withTransaction((db) => _createProgramFromBuilder(db, program))
 }
 
-async function _createProgramFromBuilder(program: GeneratedProgram): Promise<string> {
-  const db = await getDb()
+async function _createProgramFromBuilder(db: Database, program: GeneratedProgram): Promise<string> {
   const programId = uuid()
 
   // Deactivate all existing programs
@@ -264,21 +258,20 @@ async function _createProgramFromBuilder(program: GeneratedProgram): Promise<str
 
 /**
  * Run on first launch: seed built-in templates if they don't exist.
- * Also cleans up duplicate rows left by earlier UUID-based seeding.
+ * All template writes share one pinned transaction, including child rows.
  */
 export function seedIfNeeded(): Promise<void> {
-  return withWriteLock(() => _seedIfNeeded())
+  return withTransaction((db) => _seedIfNeeded(db))
 }
 
-async function _seedIfNeeded(): Promise<void> {
-  const db = await getDb()
+async function _seedIfNeeded(db: Database): Promise<void> {
 
   const existing1 = await db.select<Array<{ id: string }>>(
     `SELECT id FROM program_templates WHERE id = ?`,
     [PEAK_STRENGTH_TEMPLATE.id],
   )
   if (existing1.length === 0) {
-    await seedTemplate(PEAK_STRENGTH_TEMPLATE)
+    await seedTemplate(db, PEAK_STRENGTH_TEMPLATE)
   }
 
   const existing2 = await db.select<Array<{ id: string }>>(
@@ -286,7 +279,7 @@ async function _seedIfNeeded(): Promise<void> {
     [FIVE_THREE_ONE_TEMPLATE.id],
   )
   if (existing2.length === 0) {
-    await seedTemplate(FIVE_THREE_ONE_TEMPLATE)
+    await seedTemplate(db, FIVE_THREE_ONE_TEMPLATE)
   }
 
   // Rename "Peak Strength" → "Wave Periodization" in existing data
@@ -298,116 +291,6 @@ async function _seedIfNeeded(): Promise<void> {
     `UPDATE programs SET name = 'Wave Periodization' WHERE name = 'Peak Strength'`,
   )
 
-  // Clean up duplicates from earlier UUID-based seeding.
-  // Keep deterministic IDs (contain '_d'), delete random UUID dupes.
-  await cleanupDuplicateTemplates(db)
-}
-
-/**
- * Remove duplicate exercise_templates (and their children) that were
- * created by the old UUID-based seeding running twice under StrictMode.
- * Also cleans up duplicate exercises in already-forked programs.
- */
-async function cleanupDuplicateTemplates(db: Awaited<ReturnType<typeof getDb>>): Promise<void> {
-  for (const templateId of [PEAK_STRENGTH_TEMPLATE.id, FIVE_THREE_ONE_TEMPLATE.id]) {
-    // Find duplicate exercise_templates: same (template_id, day_index, exercise_index)
-    // but with UUID-style IDs (not our deterministic pattern)
-    const dupes = await db.select<Array<{ id: string }>>(
-      `SELECT et.id FROM exercise_templates et
-       WHERE et.template_id = ?
-         AND et.id NOT LIKE ?
-         AND EXISTS (
-           SELECT 1 FROM exercise_templates et2
-           WHERE et2.template_id = et.template_id
-             AND et2.day_index = et.day_index
-             AND et2.exercise_index = et.exercise_index
-             AND et2.id LIKE ?
-         )`,
-      [templateId, `${templateId}_%`, `${templateId}_%`],
-    )
-
-    if (dupes.length === 0) continue
-
-    const dupeIds = dupes.map((d) => d.id)
-
-    // Delete orphaned wave children for these exercise_templates
-    for (const etId of dupeIds) {
-      const wcs = await db.select<Array<{ id: string }>>(
-        `SELECT id FROM wave_config_templates WHERE exercise_template_id = ?`,
-        [etId],
-      )
-      for (const wc of wcs) {
-        const wks = await db.select<Array<{ id: string }>>(
-          `SELECT id FROM wave_week_templates WHERE wave_config_id = ?`,
-          [wc.id],
-        )
-        for (const wk of wks) {
-          await db.execute(`DELETE FROM wave_week_set_templates WHERE wave_week_id = ?`, [wk.id])
-        }
-        await db.execute(`DELETE FROM wave_week_templates WHERE wave_config_id = ?`, [wc.id])
-        await db.execute(`DELETE FROM wave_warmup_templates WHERE wave_config_id = ?`, [wc.id])
-      }
-      await db.execute(`DELETE FROM wave_config_templates WHERE exercise_template_id = ?`, [etId])
-      await db.execute(`DELETE FROM exercise_templates WHERE id = ?`, [etId])
-    }
-  }
-
-  await dedupeForkedExercises(db)
-}
-
-/**
- * Remove duplicate exercises in already-forked programs (same day_id +
- * exercise_index), keeping the first row by rowid. User data hanging off the
- * duplicate (set_logs, training_maxes, notes, goals) is re-pointed to the
- * kept exercise before the delete — training_maxes is append-only and must
- * never lose history, and set_logs has no ON DELETE CASCADE so leftover rows
- * would block the delete.
- */
-export async function dedupeForkedExercises(db: Awaited<ReturnType<typeof getDb>>): Promise<void> {
-  // Archived exercises may legitimately share (day_id, exercise_index) with
-  // active ones, so they are excluded as both dupe candidates and keepers.
-  const dupeExercises = await db.select<Array<{ dupe_id: string; keep_id: string }>>(
-    `SELECT e.id AS dupe_id,
-            (SELECT e2.id FROM exercises e2
-              WHERE e2.day_id = e.day_id AND e2.exercise_index = e.exercise_index
-                AND e2.archived_at IS NULL
-              ORDER BY e2.rowid LIMIT 1) AS keep_id
-     FROM exercises e
-     WHERE e.archived_at IS NULL
-       AND e.rowid NOT IN (
-         SELECT MIN(e3.rowid) FROM exercises e3
-         WHERE e3.archived_at IS NULL
-         GROUP BY e3.day_id, e3.exercise_index
-       )`,
-  )
-
-  for (const { dupe_id: dupeId, keep_id: keepId } of dupeExercises) {
-    // OR IGNORE skips set_logs colliding with the keeper's unique
-    // (workout_log_id, exercise_id, set_index) rows; those true duplicates
-    // are deleted just below.
-    await db.execute(`UPDATE OR IGNORE set_logs SET exercise_id = ? WHERE exercise_id = ?`, [keepId, dupeId])
-    await db.execute(`DELETE FROM set_logs WHERE exercise_id = ?`, [dupeId])
-    await db.execute(`UPDATE training_maxes SET exercise_id = ? WHERE exercise_id = ?`, [keepId, dupeId])
-    await db.execute(`UPDATE exercise_notes SET exercise_id = ? WHERE exercise_id = ?`, [keepId, dupeId])
-    await db.execute(`UPDATE strength_goals SET exercise_id = ? WHERE exercise_id = ?`, [keepId, dupeId])
-
-    // Delete wave children, then the duplicate exercise row
-    const wcs = await db.select<Array<{ id: string }>>(
-      `SELECT id FROM wave_configs WHERE exercise_id = ?`,
-      [dupeId],
-    )
-    for (const wc of wcs) {
-      const wks = await db.select<Array<{ id: string }>>(
-        `SELECT id FROM wave_weeks WHERE wave_config_id = ?`,
-        [wc.id],
-      )
-      for (const wk of wks) {
-        await db.execute(`DELETE FROM wave_week_sets WHERE wave_week_id = ?`, [wk.id])
-      }
-      await db.execute(`DELETE FROM wave_weeks WHERE wave_config_id = ?`, [wc.id])
-      await db.execute(`DELETE FROM wave_warmups WHERE wave_config_id = ?`, [wc.id])
-    }
-    await db.execute(`DELETE FROM wave_configs WHERE exercise_id = ?`, [dupeId])
-    await db.execute(`DELETE FROM exercises WHERE id = ?`, [dupeId])
-  }
+  // Positions are editable ordering metadata, never identity. In particular,
+  // do not merge exercise history (or template rows) on day/index collisions.
 }

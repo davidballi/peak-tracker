@@ -1,11 +1,51 @@
 import { v4 as uuid } from 'uuid'
-import { getDb, withWriteLock } from './db'
+import type Database from '@tauri-apps/plugin-sql'
+import { withTransaction } from './db'
 import { estimatedOneRepMax, roundToNearest5 } from './calc'
 
 const MAX_TM_INCREASE_RATIO = 1.2
 
-export interface WaveExerciseRef {
-  id: string
+function validatePosition(blockNum: number, cycle: number) {
+  if (!Number.isSafeInteger(blockNum) || blockNum < 1 || blockNum >= Number.MAX_SAFE_INTEGER
+    || !Number.isSafeInteger(cycle) || cycle < 0 || cycle >= Number.MAX_SAFE_INTEGER) {
+    throw new Error('Invalid block or cycle.')
+  }
+}
+
+async function validateProgram(db: Database, programId: string, blockNum: number, cycle: number) {
+  validatePosition(blockNum, cycle)
+  const rows = await db.select<Array<{ block_num: number; cycle: number }>>(
+    'SELECT block_num, cycle FROM programs WHERE id = ?', [programId],
+  )
+  if (!rows.length) throw new Error('Program not found.')
+  const { block_num: currentBlock, cycle: currentCycle } = rows[0]
+  validatePosition(currentBlock, currentCycle)
+  if (currentBlock !== blockNum || currentCycle !== cycle) {
+    throw new Error('Stale block request. Refresh the program and try again.')
+  }
+}
+
+function validateMax(value: number | null, name: string): asserts value is number {
+  if (value === null || !Number.isFinite(value) || value <= 0) {
+    throw new Error(`Invalid training max for ${name}. Set a positive training max and try again.`)
+  }
+}
+
+async function getWaveExercises(db: Database, programId: string) {
+  const rows = await db.select<Array<{ id: string; name: string; current_max: number | null }>>(
+    `SELECT e.id, e.name, COALESCE(
+       (SELECT tm.value FROM training_maxes tm WHERE tm.exercise_id = e.id
+        ORDER BY tm.created_at DESC, tm.rowid DESC LIMIT 1), wc.base_max
+     ) AS current_max
+     FROM exercises e JOIN days d ON e.day_id = d.id
+     LEFT JOIN wave_configs wc ON wc.exercise_id = e.id
+     WHERE d.program_id = ? AND e.is_wave = 1 AND e.archived_at IS NULL`,
+    [programId],
+  )
+  return rows.map(({ id, name, current_max: currentMax }) => {
+    validateMax(currentMax, name)
+    return { id, name, currentMax }
+  })
 }
 
 /**
@@ -16,13 +56,12 @@ export async function advanceBlock(
   programId: string,
   blockNum: number,
   cycle: number,
-  waveExercises: WaveExerciseRef[],
-  getEffectiveMax: (exerciseId: string) => number,
 ): Promise<void> {
-  const db = await getDb()
-  await withWriteLock(async () => {
+  await withTransaction(async (db) => {
+    await validateProgram(db, programId, blockNum, cycle)
+    const waveExercises = await getWaveExercises(db, programId)
     for (const ex of waveExercises) {
-      const currentMax = getEffectiveMax(ex.id)
+      const currentMax = ex.currentMax
       let bestE1rm = currentMax
 
       const rows = await db.select<Array<{ weight: number; reps: number }>>(
@@ -43,6 +82,7 @@ export async function advanceBlock(
       const newTm = bestE1rm > currentMax
         ? roundToNearest5(Math.min(bestE1rm, currentMax * MAX_TM_INCREASE_RATIO))
         : roundToNearest5(currentMax + 5)
+      validateMax(newTm, ex.name)
 
       await db.execute(
         `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, ?, 'auto')`,
@@ -65,22 +105,23 @@ export async function advanceBlock(
 export async function rollbackBlock(
   programId: string,
   blockNum: number,
-  waveExercises: WaveExerciseRef[],
-  getEffectiveMax: (exerciseId: string) => number,
+  cycle: number,
 ): Promise<void> {
-  if (blockNum <= 1) return
-  const target = blockNum - 1
-  const db = await getDb()
-  await withWriteLock(async () => {
+  await withTransaction(async (db) => {
+    await validateProgram(db, programId, blockNum, cycle)
+    if (blockNum === 1) throw new Error('Cannot roll back from block 1.')
+    const target = blockNum - 1
+    const waveExercises = await getWaveExercises(db, programId)
     for (const ex of waveExercises) {
       const rows = await db.select<Array<{ value: number }>>(
         `SELECT value FROM training_maxes
          WHERE exercise_id = ? AND block_num <= ?
-         ORDER BY block_num DESC, created_at DESC LIMIT 1`,
+         ORDER BY block_num DESC, created_at DESC, rowid DESC LIMIT 1`,
         [ex.id, target],
       )
       if (rows.length === 0) continue
-      if (rows[0].value === getEffectiveMax(ex.id)) continue
+      validateMax(rows[0].value, ex.name)
+      if (rows[0].value === ex.currentMax) continue
 
       await db.execute(
         `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, ?, 'rollback')`,

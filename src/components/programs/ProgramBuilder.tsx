@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import { v4 as uuid } from 'uuid'
-import { getDb, withWriteLock } from '../../lib/db'
+import { getDb, withTransaction } from '../../lib/db'
 import { insertDefaultWaveConfig } from '../../lib/wave-defaults'
 import { CATEGORY_CONFIG } from '../../lib/constants'
 import { ExerciseEditor, type ExerciseFormData } from './ExerciseEditor'
@@ -12,6 +12,7 @@ interface ProgramBuilderProps {
   programId: string
   onBrowseTemplates: () => void
   onCreateNew: () => void
+  onChanged: () => Promise<void>
 }
 
 interface DayRow {
@@ -36,7 +37,7 @@ interface ExRow {
   is_wave: number
 }
 
-export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew }: ProgramBuilderProps) {
+export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onChanged }: ProgramBuilderProps) {
   const [days, setDays] = useState<DayRow[]>([])
   const [exercises, setExercises] = useState<Map<string, ExRow[]>>(new Map())
   const [archivedExercises, setArchivedExercises] = useState<Map<string, ExRow[]>>(new Map())
@@ -65,7 +66,7 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew }: Pr
     for (const day of dayRows) {
       const exRows = await db.select<ExRow[]>(
         `SELECT id, day_id, exercise_index, exercise_key, name, category, sets, reps, default_weight, note, is_wave
-         FROM exercises WHERE day_id = ? AND archived_at IS NULL ORDER BY exercise_index`,
+         FROM exercises WHERE day_id = ? AND archived_at IS NULL ORDER BY exercise_index, rowid`,
         [day.id],
       )
       exMap.set(day.id, exRows)
@@ -89,16 +90,26 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew }: Pr
   const currentExercises = currentDay ? exercises.get(currentDay.id) ?? [] : []
   const currentArchived = currentDay ? archivedExercises.get(currentDay.id) ?? [] : []
 
-  async function handleAddDay() {
-    const db = await getDb()
-    const newIndex = days.length
-    const dayId = uuid()
-    await db.execute(
-      `INSERT INTO days (id, program_id, day_index, name, subtitle, focus) VALUES (?, ?, ?, ?, ?, ?)`,
-      [dayId, programId, newIndex, `Day ${newIndex + 1}`, `Day ${newIndex + 1}`, ''],
-    )
+  async function refreshAfterMutation() {
+    await onChanged()
     await loadProgram()
-    setSelectedDay(newIndex)
+  }
+
+  async function handleAddDay() {
+    const dayId = uuid()
+    await withTransaction(async (db) => {
+      const indices = await db.select<Array<{ next_index: number }>>(
+        `SELECT COALESCE(MAX(day_index), -1) + 1 AS next_index FROM days WHERE program_id = ?`,
+        [programId],
+      )
+      const newIndex = indices[0].next_index
+      await db.execute(
+        `INSERT INTO days (id, program_id, day_index, name, subtitle, focus) VALUES (?, ?, ?, ?, ?, ?)`,
+        [dayId, programId, newIndex, `Day ${newIndex + 1}`, `Day ${newIndex + 1}`, ''],
+      )
+    })
+    await refreshAfterMutation()
+    setSelectedDay(days.length)
   }
 
   async function confirmDeleteDay(dayId: string) {
@@ -112,16 +123,15 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew }: Pr
   }
 
   async function handleDeleteDay(dayId: string) {
-    const db = await getDb()
     const remaining = days.filter((d) => d.id !== dayId)
-    await withWriteLock(async () => {
+    await withTransaction(async (db) => {
       await db.execute(`DELETE FROM days WHERE id = ?`, [dayId])
       for (let i = 0; i < remaining.length; i++) {
         await db.execute(`UPDATE days SET day_index = ? WHERE id = ?`, [i, remaining[i].id])
       }
     })
     if (selectedDay >= remaining.length) setSelectedDay(Math.max(0, remaining.length - 1))
-    await loadProgram()
+    await refreshAfterMutation()
   }
 
   async function handleSaveDayEdit(dayId: string) {
@@ -133,56 +143,57 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew }: Pr
       dayId,
     ])
     setEditingDay(null)
-    await loadProgram()
+    await refreshAfterMutation()
   }
 
   async function handleSaveExercise(data: ExerciseFormData) {
     if (!editingExercise) return
-    const db = await getDb()
+    await withTransaction(async (db) => {
+      if (editingExercise.exercise) {
+        // Update existing
+        const ex = editingExercise.exercise
+        await db.execute(
+          `UPDATE exercises SET name = ?, category = ?, sets = ?, reps = ?, default_weight = ?, note = ?, is_wave = ? WHERE id = ?`,
+          [data.name, data.category, data.sets, data.reps, data.defaultWeight, data.note, data.isWave ? 1 : 0, ex.id],
+        )
 
-    if (editingExercise.exercise) {
-      // Update existing
-      const ex = editingExercise.exercise
-      await db.execute(
-        `UPDATE exercises SET name = ?, category = ?, sets = ?, reps = ?, default_weight = ?, note = ?, is_wave = ? WHERE id = ?`,
-        [data.name, data.category, data.sets, data.reps, data.defaultWeight, data.note, data.isWave ? 1 : 0, ex.id],
-      )
+        if (data.isWave && data.baseMax > 0) {
+          // Update or create wave config
+          const existing = await db.select<Array<{ id: string }>>(`SELECT id FROM wave_configs WHERE exercise_id = ?`, [ex.id])
+          if (existing.length > 0) {
+            await db.execute(`UPDATE wave_configs SET base_max = ? WHERE exercise_id = ?`, [data.baseMax, ex.id])
+          } else {
+            await db.execute(`INSERT INTO wave_configs (id, exercise_id, base_max) VALUES (?, ?, ?)`, [uuid(), ex.id, data.baseMax])
+            await insertDefaultWaveConfig(db, ex.id, data.baseMax)
+          }
+        }
+      } else {
+        // Read the live maximum inside the transaction: active count can collide
+        // with a sparse index, and archived indices are not part of this order.
+        const indices = await db.select<Array<{ next_index: number }>>(
+          `SELECT COALESCE(MAX(exercise_index), -1) + 1 AS next_index FROM exercises WHERE day_id = ? AND archived_at IS NULL`,
+          [editingExercise.dayId],
+        )
+        const newIndex = indices[0].next_index
+        const exerciseId = uuid()
+        const exerciseKey = data.name.toLowerCase().replace(/[^a-z0-9]/g, '_')
+        await db.execute(
+          `INSERT INTO exercises (id, day_id, exercise_index, exercise_key, name, category, sets, reps, default_weight, note, is_wave) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          [exerciseId, editingExercise.dayId, newIndex, exerciseKey, data.name, data.category, data.sets, data.reps, data.defaultWeight, data.note, data.isWave ? 1 : 0],
+        )
 
-      if (data.isWave && data.baseMax > 0) {
-        // Update or create wave config
-        const existing = await db.select<Array<{ id: string }>>(`SELECT id FROM wave_configs WHERE exercise_id = ?`, [ex.id])
-        if (existing.length > 0) {
-          await db.execute(`UPDATE wave_configs SET base_max = ? WHERE exercise_id = ?`, [data.baseMax, ex.id])
-        } else {
-          await db.execute(`INSERT INTO wave_configs (id, exercise_id, base_max) VALUES (?, ?, ?)`, [uuid(), ex.id, data.baseMax])
-          // Insert default wave weeks and warmups
-          await insertDefaultWaveConfig(db, ex.id, data.baseMax)
+        if (data.isWave && data.baseMax > 0) {
+          await db.execute(`INSERT INTO wave_configs (id, exercise_id, base_max) VALUES (?, ?, ?)`, [uuid(), exerciseId, data.baseMax])
+          await insertDefaultWaveConfig(db, exerciseId, data.baseMax)
+          await db.execute(
+            `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, 1, 'manual')`,
+            [uuid(), exerciseId, data.baseMax],
+          )
         }
       }
-    } else {
-      // Insert new
-      const dayExercises = exercises.get(editingExercise.dayId) ?? []
-      const newIndex = dayExercises.length
-      const exerciseId = uuid()
-      const exerciseKey = data.name.toLowerCase().replace(/[^a-z0-9]/g, '_')
-
-      await db.execute(
-        `INSERT INTO exercises (id, day_id, exercise_index, exercise_key, name, category, sets, reps, default_weight, note, is_wave) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
-        [exerciseId, editingExercise.dayId, newIndex, exerciseKey, data.name, data.category, data.sets, data.reps, data.defaultWeight, data.note, data.isWave ? 1 : 0],
-      )
-
-      if (data.isWave && data.baseMax > 0) {
-        await db.execute(`INSERT INTO wave_configs (id, exercise_id, base_max) VALUES (?, ?, ?)`, [uuid(), exerciseId, data.baseMax])
-        await insertDefaultWaveConfig(db, exerciseId, data.baseMax)
-        await db.execute(
-          `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, 1, 'manual')`,
-          [uuid(), exerciseId, data.baseMax],
-        )
-      }
-    }
-
+    })
     setEditingExercise(null)
-    await loadProgram()
+    await refreshAfterMutation()
   }
 
   async function confirmDeleteExercise(exerciseId: string, dayId: string) {
@@ -196,25 +207,27 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew }: Pr
   }
 
   async function handleArchiveExercise(exerciseId: string, dayId: string) {
-    const db = await getDb()
     const remaining = (exercises.get(dayId) ?? []).filter((e) => e.id !== exerciseId)
-    await withWriteLock(async () => {
+    await withTransaction(async (db) => {
       await db.execute(`UPDATE exercises SET archived_at = datetime('now') WHERE id = ?`, [exerciseId])
       for (let i = 0; i < remaining.length; i++) {
         await db.execute(`UPDATE exercises SET exercise_index = ? WHERE id = ?`, [i, remaining[i].id])
       }
     })
-    await loadProgram()
+    await refreshAfterMutation()
   }
 
   async function handleRestoreExercise(exerciseId: string, dayId: string) {
-    const db = await getDb()
-    const nextIndex = (exercises.get(dayId) ?? []).length
-    await db.execute(
-      `UPDATE exercises SET archived_at = NULL, exercise_index = ? WHERE id = ?`,
-      [nextIndex, exerciseId],
-    )
-    await loadProgram()
+    await withTransaction(async (db) => {
+      await db.execute(
+        `UPDATE exercises SET archived_at = NULL, exercise_index = (
+          SELECT COALESCE(MAX(exercise_index), -1) + 1 FROM exercises
+          WHERE day_id = ? AND archived_at IS NULL
+        ) WHERE id = ? AND day_id = ? AND archived_at IS NOT NULL`,
+        [dayId, exerciseId, dayId],
+      )
+    })
+    await refreshAfterMutation()
   }
 
   async function handleMoveDay(direction: -1 | 1) {
@@ -222,14 +235,13 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew }: Pr
     const newIdx = selectedDay + direction
     if (newIdx < 0 || newIdx >= days.length) return
 
-    const db = await getDb()
     const other = days[newIdx]
-    await withWriteLock(async () => {
-      await db.execute(`UPDATE days SET day_index = ? WHERE id = ?`, [newIdx, currentDay.id])
-      await db.execute(`UPDATE days SET day_index = ? WHERE id = ?`, [selectedDay, other.id])
+    await withTransaction(async (db) => {
+      await db.execute(`UPDATE days SET day_index = ? WHERE id = ?`, [other.day_index, currentDay.id])
+      await db.execute(`UPDATE days SET day_index = ? WHERE id = ?`, [currentDay.day_index, other.id])
     })
     setSelectedDay(newIdx)
-    await loadProgram()
+    await refreshAfterMutation()
   }
 
   async function handleMoveExercise(exerciseId: string, dayId: string, direction: -1 | 1) {
@@ -239,13 +251,12 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew }: Pr
     const newIdx = idx + direction
     if (newIdx < 0 || newIdx >= dayExercises.length) return
 
-    const db = await getDb()
     const other = dayExercises[newIdx]
-    await withWriteLock(async () => {
-      await db.execute(`UPDATE exercises SET exercise_index = ? WHERE id = ?`, [newIdx, exerciseId])
-      await db.execute(`UPDATE exercises SET exercise_index = ? WHERE id = ?`, [idx, other.id])
+    await withTransaction(async (db) => {
+      await db.execute(`UPDATE exercises SET exercise_index = ? WHERE id = ?`, [other.exercise_index, exerciseId])
+      await db.execute(`UPDATE exercises SET exercise_index = ? WHERE id = ?`, [dayExercises[idx].exercise_index, other.id])
     })
-    await loadProgram()
+    await refreshAfterMutation()
   }
 
   return (

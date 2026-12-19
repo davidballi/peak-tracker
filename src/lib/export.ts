@@ -122,6 +122,22 @@ interface SettingRow {
 
 export async function buildJsonBackup(programId: string): Promise<string> {
   const db = await getDb()
+  type MetadataRow = Record<string, string | number | null>
+  const programs = await db.select<MetadataRow[]>(
+    'SELECT * FROM programs WHERE id = ?', [programId],
+  )
+  if (!programs[0]) throw new Error('Program not found')
+  const days = await db.select<MetadataRow[]>(
+    'SELECT * FROM days WHERE program_id = ? ORDER BY day_index', [programId],
+  )
+  // Include archived exercises: historical UUIDs still refer to them.
+  const exercises = await db.select<MetadataRow[]>(
+    `SELECT e.* FROM exercises e JOIN days d ON e.day_id = d.id
+     WHERE d.program_id = ? ORDER BY d.day_index, e.exercise_index`, [programId],
+  )
+  const bodyWeight = await db.select<MetadataRow[]>(
+    'SELECT id, weight, unit, logged_at FROM body_weight_log ORDER BY logged_at',
+  )
 
   const workoutLogs = await db.select<WorkoutLogRow[]>(
     `SELECT id, day_id, block_num, week_index, cycle, started_at
@@ -183,7 +199,11 @@ export async function buildJsonBackup(programId: string): Promise<string> {
 
   const backup = {
     exportedAt: new Date().toISOString(),
-    version: '1.0.0',
+    version: '1.1.0',
+    program: programs[0],
+    days,
+    exercises,
+    bodyWeight,
     workouts,
     trainingMaxes,
     notes,

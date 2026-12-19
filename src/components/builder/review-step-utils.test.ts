@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { exerciseToFormData, formDataToExercise, exerciseSummary } from './review-step-utils'
+import { exerciseToFormData, formDataToExercise, exerciseSummary, tagExercises } from './review-step-utils'
 import type { GeneratedExercise } from '../../lib/program-generator'
 
 const waveExercise: GeneratedExercise = {
@@ -37,6 +37,38 @@ const bodyweightExercise: GeneratedExercise = {
   isWave: false,
   baseMax: 0,
 }
+
+describe('review exercise identity', () => {
+  it('preserves surviving IDs after deleting a nonfinal exercise', () => {
+    const initial = tagExercises([waveExercise, nonWaveExercise, bodyweightExercise])
+    const remaining = tagExercises([nonWaveExercise, bodyweightExercise], initial)
+    expect(remaining.map((entry) => entry.uid)).toEqual(initial.slice(1).map((entry) => entry.uid))
+  })
+
+  it('tracks distinct duplicate exercises through reorder and deletion', () => {
+    const duplicate = { ...nonWaveExercise }
+    const initial = tagExercises([nonWaveExercise, duplicate, waveExercise])
+    const reordered = tagExercises([duplicate, waveExercise, nonWaveExercise], initial)
+    expect(reordered.map((entry) => entry.uid)).toEqual([initial[1].uid, initial[2].uid, initial[0].uid])
+    expect(tagExercises([duplicate], reordered)[0].uid).toBe(initial[1].uid)
+    expect(new Set(initial.map((entry) => entry.uid)).size).toBe(3)
+  })
+
+  it('allocates fresh UUIDs for newly added duplicates without stealing existing IDs', () => {
+    const initial = tagExercises([nonWaveExercise])
+    const next = tagExercises([{ ...nonWaveExercise }, nonWaveExercise], initial)
+    expect(next[1].uid).toBe(initial[0].uid)
+    expect(next[0].uid).not.toBe(initial[0].uid)
+    expect(next[0].uid).toMatch(/^[0-9a-f-]{14}4[0-9a-f-]{21}$/)
+  })
+
+  it('never reuses an ID twice even when the same object appears twice', () => {
+    const initial = tagExercises([nonWaveExercise, nonWaveExercise])
+    expect(initial[0].uid).not.toBe(initial[1].uid)
+    expect(tagExercises([nonWaveExercise, nonWaveExercise], initial)).toEqual(initial)
+    expect(tagExercises([], initial)).toEqual([])
+  })
+})
 
 describe('exerciseToFormData', () => {
   it('overrides sets to 3 and reps to 5 for wave exercises', () => {

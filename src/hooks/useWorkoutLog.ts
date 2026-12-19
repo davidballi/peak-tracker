@@ -1,7 +1,9 @@
-import { useEffect, useState, useCallback, useRef } from 'react'
+import { useEffect, useMemo, useSyncExternalStore, useCallback } from 'react'
 import { v4 as uuid } from 'uuid'
-import { getDb } from '../lib/db'
-import { validateWeight, validateReps } from '../lib/calc'
+import { getDb, withWriteLock, withTransaction } from '../lib/db'
+import { createWorkoutSession, type SetLogState } from '../lib/workout-session'
+
+export type { SetLogState } from '../lib/workout-session'
 
 interface SetLogRow {
   id: string
@@ -12,252 +14,101 @@ interface SetLogRow {
   is_completed: number
 }
 
-export interface SetLogState {
-  id: string
-  exerciseId: string
-  setIndex: number
-  weight: number | null
-  reps: number | null
-  isCompleted: boolean
+// Retain pending/failed writes across navigation and remounts, including StrictMode.
+const sessions = new Map<string, ReturnType<typeof createWorkoutSession>>()
+
+export async function flushWorkoutWrites() {
+  await Promise.all([...sessions.values()].map((session) => session.flush()))
 }
 
-export function useWorkoutLog(
-  programId: string,
-  dayId: string,
-  blockNum: number,
-  weekIndex: number,
-  cycle: number,
-) {
-  const [workoutLogId, setWorkoutLogId] = useState<string | null>(null)
-  const [setLogs, setSetLogs] = useState<Record<string, SetLogState>>({})
-  const setLogsRef = useRef(setLogs)
-  const debounceTimers = useRef<Record<string, ReturnType<typeof setTimeout>>>({})
-  const pendingWrites = useRef<Record<string, () => Promise<void>>>({})
+/**
+ * Unmount workout consumers first, then await this BEFORE replacing/resetting
+ * the database. In-flight operations settle; queued/failed old-database edits
+ * are deliberately discarded and retained callbacks become inert.
+ * Normal navigation must use flushWorkoutWrites instead.
+ */
+export async function resetWorkoutSessionCache() {
+  const previous = [...sessions.values()]
+  sessions.clear()
+  await Promise.all(previous.map((session) => session.dispose()))
+}
 
-  // Create or find the workout log for this day/block/week combo
-  useEffect(() => {
-    async function initLog() {
-      const db = await getDb()
-
-      // Check for existing workout log
-      const existing = await db.select<Array<{ id: string }>>(
-        `SELECT id FROM workout_logs WHERE program_id = ? AND day_id = ? AND block_num = ? AND week_index = ? AND cycle = ?`,
-        [programId, dayId, blockNum, weekIndex, cycle],
-      )
-
-      let logId: string
-      if (existing.length > 0) {
-        logId = existing[0].id
-      } else {
-        logId = uuid()
+export function useWorkoutLog(programId: string, dayId: string, blockNum: number, weekIndex: number, cycle: number) {
+  const session = useMemo(() => {
+    const identity = [programId, dayId, blockNum, weekIndex, cycle]
+    const key = JSON.stringify(identity)
+    const existing = sessions.get(key)
+    if (existing) return existing
+    const created = createWorkoutSession(
+      () => withTransaction(async (db) => {
         await db.execute(
           `INSERT OR IGNORE INTO workout_logs (id, program_id, day_id, block_num, week_index, cycle) VALUES (?, ?, ?, ?, ?, ?)`,
-          [logId, programId, dayId, blockNum, weekIndex, cycle],
+          [uuid(), ...identity],
         )
-        // Re-fetch in case INSERT OR IGNORE hit a duplicate (StrictMode double-effect race)
-        const refetch = await db.select<Array<{ id: string }>>(
-          `SELECT id FROM workout_logs WHERE program_id = ? AND day_id = ? AND block_num = ? AND week_index = ? AND cycle = ?`,
-          [programId, dayId, blockNum, weekIndex, cycle],
+        const rows = await db.select<Array<{ id: string }>>(
+          `SELECT id FROM workout_logs WHERE program_id = ? AND day_id = ? AND block_num = ? AND week_index = ? AND cycle = ?`, identity,
         )
-        if (refetch.length > 0) logId = refetch[0].id
-      }
-      setWorkoutLogId(logId)
-
-      // Load existing set logs
-      const rows = await db.select<SetLogRow[]>(
-        `SELECT id, exercise_id, set_index, weight, reps, is_completed FROM set_logs WHERE workout_log_id = ?`,
-        [logId],
-      )
-
-      const logs: Record<string, SetLogState> = {}
-      for (const r of rows) {
-        const key = `${r.exercise_id}_${r.set_index}`
-        logs[key] = {
-          id: r.id,
-          exerciseId: r.exercise_id,
-          setIndex: r.set_index,
-          weight: r.weight,
-          reps: r.reps,
-          isCompleted: !!r.is_completed,
+        if (!rows[0]) throw new Error('Unable to load workout')
+        const id = rows[0].id
+        const sets = await db.select<SetLogRow[]>(
+          `SELECT id, exercise_id, set_index, weight, reps, is_completed FROM set_logs WHERE workout_log_id = ?`, [id],
+        )
+        const logs: Record<string, SetLogState> = {}
+        for (const row of sets) {
+          logs[`${row.exercise_id}_${row.set_index}`] = {
+            id: row.id, exerciseId: row.exercise_id, setIndex: row.set_index,
+            weight: row.weight, reps: row.reps, isCompleted: !!row.is_completed,
+          }
         }
-      }
-      setSetLogs(logs)
-      setLogsRef.current = logs
-    }
-    initLog()
-
-    // Flush all pending debounced writes immediately (iOS app backgrounding)
-    function flushPendingWrites() {
-      for (const [key, timer] of Object.entries(debounceTimers.current)) {
-        clearTimeout(timer)
-        delete debounceTimers.current[key]
-      }
-      for (const [key, writeFn] of Object.entries(pendingWrites.current)) {
-        writeFn()
-        delete pendingWrites.current[key]
-      }
-    }
-    window.addEventListener('pagehide', flushPendingWrites)
-
-    return () => {
-      window.removeEventListener('pagehide', flushPendingWrites)
-      Object.values(debounceTimers.current).forEach(clearTimeout)
-    }
+        return { id, logs }
+      }),
+      (id, row, remove) => withWriteLock(async () => {
+        const db = await getDb()
+        if (remove) {
+          await db.execute(`DELETE FROM set_logs WHERE id = ? AND workout_log_id = ?`, [row.id, id])
+        } else {
+          await db.execute(
+            `INSERT OR REPLACE INTO set_logs (id, workout_log_id, exercise_id, set_index, weight, reps, is_completed) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+            [row.id, id, row.exerciseId, row.setIndex, row.weight, row.reps, row.isCompleted ? 1 : 0],
+          )
+        }
+      }),
+    )
+    sessions.set(key, created)
+    return created
   }, [programId, dayId, blockNum, weekIndex, cycle])
+  const snapshot = useSyncExternalStore(session.subscribe, session.getSnapshot)
+  useEffect(() => {
+    void session.load()
+    // Writes start immediately and deliberately outlive effect cleanup.
+  }, [session])
 
-  const getSetLog = useCallback(
-    (exerciseId: string, setIndex: number): SetLogState | undefined => {
-      return setLogs[`${exerciseId}_${setIndex}`]
-    },
-    [setLogs],
-  )
-
-  const upsertSetLog = useCallback(
-    async (exerciseId: string, setIndex: number, field: 'weight' | 'reps', value: string) => {
-      if (!workoutLogId) return
-
-      const ALLOWED_FIELDS = new Set(['weight', 'reps'])
-      if (!ALLOWED_FIELDS.has(field)) {
-        throw new Error(`Invalid field: ${field}`)
-      }
-
-      const key = `${exerciseId}_${setIndex}`
-      const raw = value === '' ? null : parseFloat(value)
-      const numVal = field === 'weight' ? validateWeight(raw) : validateReps(raw)
-
-      // Optimistic update
-      setSetLogs((prev) => {
-        const existing = prev[key]
-        const updated = existing
-          ? { ...prev, [key]: { ...existing, [field]: numVal } }
-          : {
-              ...prev,
-              [key]: {
-                id: uuid(),
-                exerciseId,
-                setIndex,
-                weight: field === 'weight' ? numVal : null,
-                reps: field === 'reps' ? (numVal !== null ? Math.round(numVal) : null) : null,
-                isCompleted: false,
-              },
-            }
-        setLogsRef.current = updated
-        return updated
-      })
-
-      // Debounced DB write
-      const timerKey = `${key}_${field}`
-      if (debounceTimers.current[timerKey]) {
-        clearTimeout(debounceTimers.current[timerKey])
-      }
-
-      const doWrite = async () => {
-        delete pendingWrites.current[timerKey]
-        const db = await getDb()
-        const current = setLogsRef.current[key]
-        if (!current) return
-
-        await db.execute(
-          `INSERT OR REPLACE INTO set_logs (id, workout_log_id, exercise_id, set_index, weight, reps, is_completed) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [current.id, workoutLogId, exerciseId, setIndex, current.weight, current.reps !== null ? Math.round(current.reps) : null, current.isCompleted ? 1 : 0],
-        )
-      }
-
-      pendingWrites.current[timerKey] = doWrite
-      debounceTimers.current[timerKey] = setTimeout(doWrite, 300)
-    },
-    [workoutLogId],
-  )
-
-  const toggleComplete = useCallback(
-    async (exerciseId: string, setIndex: number, defaultWeight?: number, defaultReps?: number) => {
-      if (!workoutLogId) return
-      const key = `${exerciseId}_${setIndex}`
-      const existing = setLogsRef.current[key]
-
-      if (existing) {
-        const newVal = !existing.isCompleted
-        setSetLogs((prev) => {
-          const updated = { ...prev, [key]: { ...prev[key], isCompleted: newVal } }
-          setLogsRef.current = updated
-          return updated
-        })
-        const db = await getDb()
-        const current = setLogsRef.current[key]
-        await db.execute(
-          `INSERT OR REPLACE INTO set_logs (id, workout_log_id, exercise_id, set_index, weight, reps, is_completed) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-          [current.id, workoutLogId, exerciseId, setIndex, current.weight, current.reps !== null ? Math.round(current.reps) : null, newVal ? 1 : 0],
-        )
-      } else {
-        // Create a new set log marked as complete, preserving default values
-        const w = defaultWeight ?? null
-        const r = defaultReps ?? null
-        const newId = uuid()
-        const newLog: SetLogState = {
-          id: newId,
-          exerciseId,
-          setIndex,
-          weight: w,
-          reps: r,
-          isCompleted: true,
-        }
-        setSetLogs((prev) => {
-          const updated = { ...prev, [key]: newLog }
-          setLogsRef.current = updated
-          return updated
-        })
-        const db = await getDb()
-        await db.execute(
-          `INSERT OR REPLACE INTO set_logs (id, workout_log_id, exercise_id, set_index, weight, reps, is_completed) VALUES (?, ?, ?, ?, ?, ?, 1)`,
-          [newId, workoutLogId, exerciseId, setIndex, w, r],
-        )
-      }
-    },
-    [workoutLogId],
-  )
-
-  const clearSet = useCallback(
-    async (exerciseId: string, setIndex: number) => {
-      const key = `${exerciseId}_${setIndex}`
-      const existing = setLogsRef.current[key]
-      if (!existing) return
-
-      setSetLogs((prev) => {
-        const next = { ...prev }
-        delete next[key]
-        setLogsRef.current = next
-        return next
-      })
-
-      const db = await getDb()
-      await db.execute(`DELETE FROM set_logs WHERE id = ?`, [existing.id])
-    },
-    [],
-  )
-
-  const getCompletionPercentage = useCallback(
-    (exercises: Array<{ id: string; totalSets: number }>) => {
-      let total = 0
-      let done = 0
-      for (const ex of exercises) {
-        total += ex.totalSets
-        for (let i = 0; i < ex.totalSets; i++) {
-          const log = setLogs[`${ex.id}_${i}`]
-          if (log?.isCompleted) done++
-        }
-      }
-      return total > 0 ? Math.round((done / total) * 100) : 0
-    },
-    [setLogs],
-  )
+  const getSetLog = useCallback((exerciseId: string, setIndex: number) => snapshot.logs[`${exerciseId}_${setIndex}`], [snapshot.logs])
+  const getCompletionPercentage = useCallback((exercises: Array<{ id: string; totalSets: number }>) => {
+    let total = 0
+    let done = 0
+    for (const ex of exercises) {
+      total += ex.totalSets
+      for (let i = 0; i < ex.totalSets; i++) if (snapshot.logs[`${ex.id}_${i}`]?.isCompleted) done++
+    }
+    return total ? Math.round(done / total * 100) : 0
+  }, [snapshot.logs])
+  const retry = useCallback(async () => {
+    await Promise.all([...sessions.values()].map((item) => item.retry()))
+  }, [])
 
   return {
-    workoutLogId,
-    setLogs,
+    workoutLogId: snapshot.loading ? null : snapshot.id,
+    setLogs: snapshot.logs,
+    loading: snapshot.loading,
+    saving: snapshot.saving,
+    error: snapshot.error,
+    retry,
+    flush: flushWorkoutWrites,
     getSetLog,
-    upsertSetLog,
-    toggleComplete,
-    clearSet,
+    upsertSetLog: session.edit,
+    toggleComplete: session.toggle,
+    clearSet: session.clear,
     getCompletionPercentage,
   }
 }

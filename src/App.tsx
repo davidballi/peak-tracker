@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, useMemo, useCallback } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import { useAppStore } from './store/appStore'
-import { getDb } from './lib/db'
+import { getDb, withTransaction } from './lib/db'
 import { seedIfNeeded, forkTemplate } from './lib/seed'
 import { PEAK_STRENGTH_TEMPLATE } from './lib/templates'
 import { advanceBlock } from './lib/blocks'
@@ -211,7 +211,7 @@ function MainApp({ programId }: { programId: string }) {
     () => (program?.days ?? []).flatMap((d) => d.exercises),
     [program?.days],
   )
-  const { getEffectiveMax, reload: reloadMaxes } = useTrainingMaxes(allExercises)
+  const { getEffectiveMax, reload: reloadMaxes, loading: maxesLoading, error: maxesError } = useTrainingMaxes(allExercises)
 
   const waveExercises = useMemo(
     () => allExercises.filter((e) => e.isWave),
@@ -235,19 +235,20 @@ function MainApp({ programId }: { programId: string }) {
   const handleAdvanceWeek = useCallback(async () => {
     if (!program) return
     const nextWeek = program.currentWeek + 1
-    await setCurrentWeek(nextWeek)
-    await setCurrentDay(0)
+    await withTransaction(async (db) => {
+      await db.execute(`UPDATE programs SET current_week = ?, current_day = 0 WHERE id = ?`, [nextWeek, programId])
+    })
     await reload()
     bumpDataVersion()
-  }, [program, setCurrentWeek, setCurrentDay, reload, bumpDataVersion])
+  }, [program, programId, reload, bumpDataVersion])
 
   const handleAdvanceBlock = useCallback(async () => {
     if (!program) return
-    await advanceBlock(programId, program.blockNum, program.cycle, waveExercises, getEffectiveMax)
+    await advanceBlock(programId, program.blockNum, program.cycle)
     await reload()
     await reloadMaxes()
     bumpDataVersion()
-  }, [program, programId, waveExercises, getEffectiveMax, reload, reloadMaxes, bumpDataVersion])
+  }, [program, programId, reload, reloadMaxes, bumpDataVersion])
 
   if (loading || !program) {
     return (
@@ -282,7 +283,9 @@ function MainApp({ programId }: { programId: string }) {
             days={program.days}
             waveExercises={waveExercises}
             getEffectiveMax={getEffectiveMax}
-            onSelectDay={(i) => { setCurrentDay(i); setShowSettings(false) }}
+            maxesLoading={maxesLoading}
+            maxesError={maxesError}
+            onSelectDay={async (i) => { await setCurrentDay(i); setShowSettings(false) }}
             onOpenSettings={() => setShowSettings(true)}
             onWeekChange={handleWeekChange}
             onReload={handleAdvance}
@@ -311,6 +314,7 @@ function MainApp({ programId }: { programId: string }) {
         return (
           <ProgramBuilder
             programId={programId}
+            onChanged={handleAdvance}
             onBrowseTemplates={() => setShowBrowser(true)}
             onCreateNew={() => setShowNewBuilder(true)}
           />

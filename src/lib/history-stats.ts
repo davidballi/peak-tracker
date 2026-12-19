@@ -1,9 +1,25 @@
+import { MAIN_LIFTS } from './constants'
+
+export function preferredHistoryExercise(
+  exercises: { id: string; name: string; exerciseKey: string; lastLogged: string }[],
+  selectedId: string | null,
+): string | null {
+  if (exercises.some((e) => e.id === selectedId)) return selectedId
+  for (const lift of MAIN_LIFTS) {
+    const keyed = exercises.filter((e) => e.exerciseKey === lift.id)
+    const candidates = keyed.length ? keyed : exercises.filter((e) => e.name === lift.name)
+    if (candidates.length) return candidates.sort((a, b) => b.lastLogged.localeCompare(a.lastLogged))[0].id
+  }
+  return exercises[0]?.id ?? null
+}
+
 export interface E1rmDataPoint {
   label: string
   e1rm: number
   rollingAvg?: number
   blockNum: number
   weekIndex: number
+  cycle: number
   startedAt?: string
 }
 
@@ -46,7 +62,8 @@ export function e1rmChangeFromPreviousBlock(points: E1rmDataPoint[]): number {
   if (points.length < 2) return 0
   const current = points[points.length - 1]
   let boundary = points.length - 1
-  while (boundary > 0 && points[boundary - 1].blockNum === current.blockNum) {
+  while (boundary > 0 && points[boundary - 1].blockNum === current.blockNum
+    && (points[boundary - 1].cycle ?? 0) === (current.cycle ?? 0)) {
     boundary--
   }
   if (boundary === 0) return 0
@@ -54,6 +71,50 @@ export function e1rmChangeFromPreviousBlock(points: E1rmDataPoint[]): number {
     .slice(0, boundary)
     .reduce((max, p) => Math.max(max, p.e1rm), 0)
   return current.e1rm - prevBest
+}
+
+/** Tokens guard success, error and finally paths equally, including unmounts. */
+export function createLatestRequest() {
+  let generation = 0
+  return {
+    begin() {
+      const id = ++generation
+      return { isCurrent: () => id === generation }
+    },
+    invalidate() { generation++ },
+  }
+}
+
+export function bodyWeightSummary(
+  entries: { weight: number; unit: string; loggedAt: string }[],
+  unit: 'lb' | 'kg',
+  now = new Date(),
+) {
+  const round = (value: number) => Math.round(value * 10) / 10
+  const history = entries.map((entry) => ({
+    ...entry,
+    weight: entry.unit === unit ? entry.weight
+      : unit === 'kg' ? entry.weight * 0.45359237 : entry.weight / 0.45359237,
+  })).sort((a, b) => b.loggedAt.localeCompare(a.loggedAt))
+  const chronological = [...history].reverse()
+  const chartData = chronological.map((entry, i) => {
+    const window = chronological.slice(Math.max(0, i - 6), i + 1)
+    return {
+      label: entry.loggedAt,
+      weight: round(entry.weight),
+      rollingAvg: round(window.reduce((sum, e) => sum + e.weight, 0) / window.length),
+    }
+  })
+  if (!history.length) return { chartData, stats: null }
+  const cutoff = new Date(now)
+  cutoff.setUTCDate(cutoff.getUTCDate() - 30)
+  const older = history.find((e) => e.loggedAt <= cutoff.toISOString().split('T')[0])
+  return { chartData, stats: {
+    current: round(history[0].weight),
+    heaviest: round(Math.max(...history.map((e) => e.weight))),
+    lightest: round(Math.min(...history.map((e) => e.weight))),
+    change30d: older ? round(history[0].weight - older.weight) : 0,
+  } }
 }
 
 export type MergedLiftPoint = { label: string; startedAt: string } & Record<string, number | string>

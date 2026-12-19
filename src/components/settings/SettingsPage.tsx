@@ -1,4 +1,4 @@
-import { useState } from 'react'
+import { useId, useState } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { useSettings } from '../../hooks/useSettings'
 import { useBodyWeight } from '../../hooks/useBodyWeight'
@@ -34,10 +34,12 @@ function SettingRow({
   label,
   children,
   last = false,
+  labelId,
 }: {
   label: string
   children: React.ReactNode
   last?: boolean
+  labelId?: string
 }) {
   return (
     <div
@@ -45,7 +47,7 @@ function SettingRow({
         last ? '' : 'border-b border-border'
       }`}
     >
-      <span className="text-[16px] text-text">{label}</span>
+      <span id={labelId} className="text-[16px] text-text">{label}</span>
       {children}
     </div>
   )
@@ -82,22 +84,28 @@ function SegmentedControl<T extends string>({
 function Toggle({
   value,
   onChange,
+  labelledBy,
 }: {
   value: boolean
   onChange: (v: boolean) => void
+  labelledBy: string
 }) {
   return (
     <button
+      type="button"
+      role="switch"
+      aria-checked={value}
+      aria-labelledby={labelledBy}
       onClick={() => onChange(!value)}
-      className={`relative w-[50px] h-[28px] rounded-full border-none cursor-pointer transition-colors ${
-        value ? 'bg-accent' : 'bg-border-elevated'
-      }`}
+      className="relative w-[50px] min-w-[44px] min-h-[44px] shrink-0 border-none bg-transparent cursor-pointer rounded-full focus-visible:outline-accent active:opacity-80"
     >
-      <div
-        className={`absolute top-[2px] w-[24px] h-[24px] bg-white rounded-full transition-transform ${
-          value ? 'translate-x-[24px]' : 'translate-x-[2px]'
-        }`}
-      />
+      <span aria-hidden="true" className={`absolute left-0 top-1/2 -translate-y-1/2 w-[50px] h-[28px] rounded-full transition-colors ${value ? 'bg-accent' : 'bg-border-elevated'}`}>
+        <span
+          className={`absolute left-0 top-[2px] w-[24px] h-[24px] bg-white rounded-full transition-transform ${
+            value ? 'translate-x-[24px]' : 'translate-x-[2px]'
+          }`}
+        />
+      </span>
     </button>
   )
 }
@@ -105,6 +113,8 @@ function Toggle({
 // ── Main component ───────────────────────────────────────────────────────────
 
 export function SettingsPage({ onClose, programId }: SettingsPageProps) {
+  const hapticsLabelId = useId()
+  const autoAdvanceLabelId = useId()
   const { settings, setSetting } = useSettings()
   const { history: bwHistory, logWeight } = useBodyWeight()
   const [showResetConfirm, setShowResetConfirm] = useState(false)
@@ -357,8 +367,9 @@ export function SettingsPage({ onClose, programId }: SettingsPageProps) {
               onChange={(v) => setSetting('theme', v)}
             />
           </SettingRow>
-          <SettingRow label="Haptic Feedback">
+          <SettingRow label="Haptic Feedback" labelId={hapticsLabelId}>
             <Toggle
+              labelledBy={hapticsLabelId}
               value={settings.hapticsEnabled}
               onChange={(v) => setSetting('haptics_enabled', String(v))}
             />
@@ -380,8 +391,9 @@ export function SettingsPage({ onClose, programId }: SettingsPageProps) {
               ))}
             </div>
           </SettingRow>
-          <SettingRow label="Auto-advance Week" last>
+          <SettingRow label="Auto-advance Week" labelId={autoAdvanceLabelId} last>
             <Toggle
+              labelledBy={autoAdvanceLabelId}
               value={settings.autoAdvanceWeek}
               onChange={(v) => setSetting('auto_advance_week', String(v))}
             />

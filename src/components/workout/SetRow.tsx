@@ -69,7 +69,7 @@ export function SetRow({
         <button
           onClick={() => {
             hapticLight()
-            onToggleComplete(exerciseId, set.index, set.weight, set.reps)
+            onToggleComplete(exerciseId, set.index, displayWeight, displayReps)
           }}
           className={`min-w-[44px] min-h-[44px] flex items-center justify-center cursor-pointer shrink-0`}
         >

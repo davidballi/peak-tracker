@@ -1,21 +1,16 @@
-import { useState, useRef, useCallback } from 'react'
+import { useState, useRef } from 'react'
 import { AnimatePresence, Reorder } from 'framer-motion'
-import type { GeneratedProgram, GeneratedExercise } from '../../lib/program-generator'
+import type { GeneratedProgram } from '../../lib/program-generator'
 import { CATEGORY_CONFIG } from '../../lib/constants'
 import { ExerciseEditor, type ExerciseFormData } from '../programs/ExerciseEditor'
 import type { ExerciseCategory } from '../../types/program'
-import { exerciseToFormData, formDataToExercise, exerciseSummary } from './review-step-utils'
+import { exerciseToFormData, formDataToExercise, exerciseSummary, tagExercises, type TaggedExercise } from './review-step-utils'
 
 interface ReviewStepProps {
   program: GeneratedProgram
   onUpdate: (program: GeneratedProgram) => void
   onConfirm: () => void
 }
-
-/** Exercise with a stable UID for Reorder identity */
-type TaggedExercise = GeneratedExercise & { _uid: string }
-
-let _counter = 0
 
 export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
   const [activeDayIndex, setActiveDayIndex] = useState(0)
@@ -31,36 +26,19 @@ export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
   // Maintain stable UIDs per day as a ref map: dayIndex → TaggedExercise[]
   const uidMapRef = useRef<Map<number, TaggedExercise[]>>(new Map())
 
-  const getTagged = useCallback((dayIdx: number, exercises: GeneratedExercise[]): TaggedExercise[] => {
-    const prev = uidMapRef.current.get(dayIdx) ?? []
-    const tagged: TaggedExercise[] = exercises.map((ex, i) => {
-      // Try to match existing UID by position if exercise name matches
-      const existing = prev[i]
-      if (existing && existing.name === ex.name && existing.key === ex.key) {
-        return { ...ex, _uid: existing._uid }
-      }
-      // Otherwise try to find by name+key anywhere in previous list (handles reorder)
-      const found = prev.find((p) => p.name === ex.name && p.key === ex.key && !tagged.some((t) => t._uid === p._uid))
-      if (found) {
-        return { ...ex, _uid: found._uid }
-      }
-      return { ...ex, _uid: `ex_${++_counter}` }
-    })
-    uidMapRef.current.set(dayIdx, tagged)
-    return tagged
-  }, [])
-
-  const activeTagged = getTagged(activeDayIndex, activeDay.exercises)
+  const activeTagged = tagExercises(activeDay.exercises, uidMapRef.current.get(activeDayIndex))
+  uidMapRef.current.set(activeDayIndex, activeTagged)
 
   function handleReorder(reordered: TaggedExercise[]) {
     isDragging.current = true
+    setPendingDeleteIndex(null)
     // Update UID map with new order
     uidMapRef.current.set(activeDayIndex, reordered)
     const newDays = program.days.map((day, di) => {
       if (di !== activeDayIndex) return day
       return {
         ...day,
-        exercises: reordered.map(({ _uid, ...ex }) => ex),
+        exercises: reordered.map(({ exercise }) => exercise),
       }
     })
     onUpdate({ ...program, days: newDays })
@@ -74,6 +52,7 @@ export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
   }
 
   function handleDeleteExercise(exIndex: number) {
+    uidMapRef.current.set(activeDayIndex, activeTagged.filter((_, index) => index !== exIndex))
     const newDays = program.days.map((day, di) => {
       if (di !== activeDayIndex) return day
       return {
@@ -88,6 +67,9 @@ export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
   function handleEditSave(formData: ExerciseFormData) {
     if (editingIndex === null) return
     const updated = formDataToExercise(formData)
+    uidMapRef.current.set(activeDayIndex, activeTagged.map((entry, index) =>
+      index === editingIndex ? { ...entry, exercise: updated } : entry,
+    ))
     const newDays = program.days.map((day, di) => {
       if (di !== activeDayIndex) return day
       return {
@@ -233,12 +215,13 @@ export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
         onReorder={handleReorder}
         className="flex flex-col gap-2 list-none p-0 m-0"
       >
-        {activeTagged.map((ex, ei) => {
+        {activeTagged.map((entry, ei) => {
+          const ex = entry.exercise
           const catConfig = CATEGORY_CONFIG[ex.category as ExerciseCategory]
           return (
             <Reorder.Item
-              key={ex._uid}
-              value={ex}
+              key={entry.uid}
+              value={entry}
               className="bg-card border border-border-elevated rounded-lg p-3 flex items-center gap-3 cursor-grab active:cursor-grabbing hover:border-accent transition-colors"
               style={{ touchAction: 'none' }}
               whileDrag={{ scale: 1.02, boxShadow: '0 8px 24px rgba(0,0,0,0.4)', zIndex: 50 }}
@@ -295,6 +278,7 @@ export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
                 </div>
               ) : (
                 <button
+                  aria-label={`Delete ${ex.name}`}
                   onClick={(e) => {
                     e.stopPropagation()
                     setPendingDeleteIndex(ei)

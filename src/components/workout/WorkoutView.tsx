@@ -1,8 +1,7 @@
-import { useMemo, useCallback, useState } from 'react'
+import { useMemo, useCallback, useState, useRef, useEffect } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import type { DayWithExercises, ExerciseWithWave } from '../../types/program'
 import { useWorkoutLog } from '../../hooks/useWorkoutLog'
-import { useTrainingMaxes } from '../../hooks/useTrainingMaxes'
 import { useNotes } from '../../hooks/useNotes'
 import { useSettings } from '../../hooks/useSettings'
 import { getDb } from '../../lib/db'
@@ -25,17 +24,25 @@ interface WorkoutViewProps {
   days: DayWithExercises[]
   waveExercises: ExerciseWithWave[]
   getEffectiveMax: (exerciseId: string) => number
-  onSelectDay: (index: number) => void
+  maxesLoading: boolean
+  maxesError: string | null
+  onSelectDay: (index: number) => void | Promise<void>
   onOpenSettings: () => void
-  onWeekChange: (week: number) => void
-  onReload: () => void
-  onAdvanceWeek: () => void
-  onAdvanceBlock: () => void
+  onWeekChange: (week: number) => void | Promise<void>
+  onReload: () => void | Promise<void>
+  onAdvanceWeek: () => void | Promise<void>
+  onAdvanceBlock: () => void | Promise<void>
   onArchiveExercise: (exerciseId: string, dayId: string) => Promise<void>
   onSetDefaultWeight: (exerciseId: string, weight: number) => Promise<void>
 }
 
-export function WorkoutView({
+export function WorkoutView(props: WorkoutViewProps) {
+  const day = props.days[props.currentDay]
+  if (!day) return <div className="px-4 py-6 text-muted">No workout days. Add a day in Programs to start training.</div>
+  return <WorkoutViewContent {...props} day={day} />
+}
+
+function WorkoutViewContent({
   programId,
   blockNum,
   currentWeek,
@@ -43,7 +50,10 @@ export function WorkoutView({
   cycle,
   days,
   waveExercises,
-  getEffectiveMax: getEffectiveMaxProp,
+  getEffectiveMax,
+  maxesLoading,
+  maxesError,
+  day,
   onSelectDay,
   onOpenSettings,
   onWeekChange,
@@ -52,14 +62,8 @@ export function WorkoutView({
   onAdvanceBlock,
   onArchiveExercise,
   onSetDefaultWeight,
-}: WorkoutViewProps) {
+}: WorkoutViewProps & { day: DayWithExercises }) {
   const { settings } = useSettings()
-
-  const day = days[currentDay]
-  if (!day) return null
-
-  const allExercises = useMemo(() => days.flatMap((d) => d.exercises), [days])
-  const { maxes, getEffectiveMax } = useTrainingMaxes(allExercises)
 
   const {
     workoutLogId,
@@ -68,7 +72,46 @@ export function WorkoutView({
     toggleComplete,
     clearSet,
     getCompletionPercentage,
+    loading,
+    saving,
+    error,
+    retry,
+    flush,
   } = useWorkoutLog(programId, day.id, blockNum, currentWeek, cycle)
+
+  const actionRef = useRef(false)
+  const mounted = useRef(false)
+  useEffect(() => {
+    mounted.current = true
+    return () => { mounted.current = false }
+  }, [])
+  const [busy, setBusy] = useState(false)
+  const [actionError, setActionError] = useState<string | null>(null)
+  const blocked = loading || maxesLoading || !!error || !!maxesError
+  const performAction = useCallback(async (action: () => void | Promise<void>, flushFirst = true) => {
+    if (actionRef.current || !mounted.current) return
+    actionRef.current = true
+    setBusy(true)
+    setActionError(null)
+    try {
+      if (flushFirst) await flush()
+      if (!mounted.current) return
+      await action()
+    } catch (cause) {
+      if (mounted.current) setActionError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      actionRef.current = false
+      if (mounted.current) setBusy(false)
+    }
+  }, [flush])
+  const runAction = useCallback(async (action: () => void | Promise<void>) => {
+    if (blocked) return
+    await performAction(action)
+  }, [blocked, performAction])
+  const retryLoading = useCallback(() => performAction(async () => {
+    await retry()
+    if (maxesError) await onReload()
+  }, false), [performAction, retry, maxesError, onReload])
 
   const {
     exerciseNotes,
@@ -110,7 +153,7 @@ export function WorkoutView({
         id: ex.id,
         totalSets: getExerciseTotalSets(ex, currentWeek, getEffectiveMax(ex.id)),
       })),
-    [day.exercises, currentWeek, maxes, getEffectiveMax],
+    [day.exercises, currentWeek, getEffectiveMax],
   )
   const percentage = getCompletionPercentage(exerciseSetsInfo)
 
@@ -137,7 +180,11 @@ export function WorkoutView({
       toggleComplete(exerciseId, setIndex, prefillWeight, prefillReps)
       if (exercise) {
         const newDefault = adoptedDefaultWeight(exercise, log, prefillWeight)
-        if (newDefault !== null) onSetDefaultWeight(exerciseId, newDefault)
+        if (newDefault !== null) {
+          void onSetDefaultWeight(exerciseId, newDefault).catch((cause: unknown) => {
+            setActionError(cause instanceof Error ? cause.message : String(cause))
+          })
+        }
       }
     },
     [day.exercises, getSetLog, toggleComplete, onSetDefaultWeight],
@@ -166,14 +213,15 @@ export function WorkoutView({
               Block {blockNum} · Wk {currentWeek + 1}
             </span>
             <button
-              onClick={onOpenSettings}
+              disabled={busy}
+              onClick={() => void runAction(onOpenSettings)}
               className="min-w-[44px] min-h-[44px] flex items-center justify-center border rounded-md px-2 py-1 text-[17px] bg-transparent border-border-elevated text-muted hover:border-accent active:border-accent"
             >
               <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
             </button>
           </div>
         </div>
-        <DayTabs days={days} currentDay={currentDay} onSelectDay={onSelectDay} />
+        <DayTabs days={days} currentDay={currentDay} onSelectDay={(index) => void runAction(() => onSelectDay(index))} />
         <ProgressBar percentage={percentage} />
       </div>
 
@@ -184,10 +232,22 @@ export function WorkoutView({
         currentWeek={currentWeek}
         cycle={cycle}
         waveExercises={waveExercises}
-        getEffectiveMax={getEffectiveMaxProp}
+        getEffectiveMax={getEffectiveMax}
         onWeekChange={onWeekChange}
         onAdvance={onReload}
+        busy={busy || blocked}
+        runAction={runAction}
       />
+
+      {(loading || maxesLoading || saving) && <div role="status" className="px-4 py-2 text-muted">{maxesLoading ? 'Loading training maxima…' : loading ? 'Loading workout…' : 'Saving…'}</div>}
+      {(error || maxesError || actionError) && (
+        <div role="alert" className="px-4 py-2 text-danger">
+          <p>{error || maxesError || actionError}</p>
+          <button className="min-h-[44px] text-accent" disabled={busy} onClick={() => void retryLoading()}>Retry saving / loading</button>
+        </div>
+      )}
+
+      <fieldset disabled={blocked || busy} className="m-0 min-w-0 border-0 p-0">
 
       {/* Day header */}
       <div className="px-4 pt-4 pb-2">
@@ -221,7 +281,7 @@ export function WorkoutView({
 
       {/* Exercise list */}
       <div className="px-3">
-        {day.exercises.map((ex) => (
+        {!loading && !maxesLoading && !maxesError && day.exercises.map((ex) => (
           <ExerciseCard
             key={ex.id}
             exercise={ex}
@@ -247,30 +307,35 @@ export function WorkoutView({
       <div className="px-4 pt-4 pb-6">
         {currentDay < days.length - 1 ? (
           <button
-            onClick={() => onSelectDay(currentDay + 1)}
+            disabled={busy || blocked}
+            onClick={() => void runAction(() => onSelectDay(currentDay + 1))}
             className="w-full py-3 border border-border rounded-lg bg-card text-bright text-[17px] font-semibold cursor-pointer hover:border-accent active:border-accent transition-colors"
           >
             Next Day →
           </button>
         ) : currentWeek < 3 ? (
           <button
-            onClick={onAdvanceWeek}
+            disabled={busy || blocked}
+            onClick={() => void runAction(onAdvanceWeek)}
             className="w-full py-3 border-none rounded-lg bg-success text-white text-[17px] font-semibold cursor-pointer"
           >
             Advance to Week {currentWeek + 2} →
           </button>
         ) : (
           <button
-            onClick={() => {
+            disabled={busy || blocked}
+            onClick={() => void runAction(() => {
               hapticMedium()
-              onAdvanceBlock()
-            }}
+              return onAdvanceBlock()
+            })}
             className="w-full py-3 border-none rounded-lg bg-accent text-bg text-[17px] font-semibold cursor-pointer"
           >
             Start New Block →
           </button>
         )}
       </div>
+
+      </fieldset>
 
       {/* Note modal */}
       <AnimatePresence>

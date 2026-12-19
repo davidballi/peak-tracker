@@ -1,5 +1,22 @@
 import type { GeneratedExercise } from '../../lib/program-generator'
 import type { ExerciseFormData } from '../programs/ExerciseEditor'
+import { v4 as uuid } from 'uuid'
+
+export interface TaggedExercise {
+  exercise: GeneratedExercise
+  uid: string
+}
+
+/** Match object identity, not names: duplicate exercises are separate cards. */
+export function tagExercises(exercises: GeneratedExercise[], previous: TaggedExercise[] = []): TaggedExercise[] {
+  const used = new Set<string>()
+  return exercises.map((exercise) => {
+    const existing = previous.find((entry) => entry.exercise === exercise && !used.has(entry.uid))
+    const entry = existing ?? { exercise, uid: uuid() }
+    used.add(entry.uid)
+    return entry
+  })
+}
 
 export function exerciseToFormData(ex: GeneratedExercise): ExerciseFormData {
   return {

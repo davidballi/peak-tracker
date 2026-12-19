@@ -4,12 +4,15 @@ import {
   e1rmChangeFromPreviousBlock,
   mergeLiftSeries,
   runSuffix,
+  createLatestRequest,
+  bodyWeightSummary,
+  preferredHistoryExercise,
   type E1rmDataPoint,
   type AllLiftsData,
 } from './history-stats'
 
 function point(blockNum: number, weekIndex: number, e1rm: number, startedAt?: string): E1rmDataPoint {
-  return { label: `B${blockNum} W${weekIndex + 1}`, e1rm, blockNum, weekIndex, startedAt }
+  return { label: `B${blockNum} W${weekIndex + 1}`, e1rm, blockNum, weekIndex, cycle: 0, startedAt }
 }
 
 describe('addRollingAverage', () => {
@@ -29,6 +32,14 @@ describe('addRollingAverage', () => {
 })
 
 describe('e1rmChangeFromPreviousBlock', () => {
+  it('compares a rollback generation with the earlier run of the same block', () => {
+    expect(e1rmChangeFromPreviousBlock([
+      { ...point(2, 0, 180), cycle: 0 },
+      { ...point(2, 1, 190), cycle: 0 },
+      { ...point(2, 0, 170), cycle: 1 },
+      { ...point(2, 1, 175), cycle: 1 },
+    ])).toBe(-15)
+  })
   it('returns 0 with fewer than 2 points', () => {
     expect(e1rmChangeFromPreviousBlock([])).toBe(0)
     expect(e1rmChangeFromPreviousBlock([point(1, 0, 100)])).toBe(0)
@@ -52,6 +63,51 @@ describe('e1rmChangeFromPreviousBlock', () => {
   it('only treats the trailing run of the current block as current', () => {
     const points = [point(2, 0, 100), point(1, 0, 140), point(1, 1, 150)]
     expect(e1rmChangeFromPreviousBlock(points)).toBe(50)
+  })
+})
+
+describe('latest history request', () => {
+  it('selects a custom exercise when the program has no main lifts and preserves selection', () => {
+    const rows = [{ id: 'row', name: 'Cable Row', exerciseKey: 'custom', lastLogged: '' }]
+    expect(preferredHistoryExercise(rows, null)).toBe('row')
+    expect(preferredHistoryExercise(rows, 'row')).toBe('row')
+    expect(preferredHistoryExercise([], null)).toBeNull()
+  })
+  it('prefers renamed main lift keys over conflicting names and chooses the latest duplicate', () => {
+    expect(preferredHistoryExercise([
+      { id: 'name', name: 'Bench Press', exerciseKey: 'custom', lastLogged: '2026-07-01' },
+      { id: 'old', name: 'Renamed bench', exerciseKey: 'bench', lastLogged: '2026-01-01' },
+      { id: 'new', name: 'Competition bench', exerciseKey: 'bench', lastLogged: '2026-06-01' },
+    ], null)).toBe('new')
+  })
+  it('rejects old success and failure after a new selection and invalidation', async () => {
+    const requests = createLatestRequest()
+    let finish!: () => void
+    const first = requests.begin()
+    const pending = new Promise<void>((resolve) => { finish = resolve })
+      .then(() => first.isCurrent())
+    const second = requests.begin()
+    finish()
+    expect(await pending).toBe(false)
+    expect(second.isCurrent()).toBe(true)
+    requests.invalidate()
+    expect(second.isCurrent()).toBe(false)
+  })
+})
+
+describe('body weight units', () => {
+  const entries = [
+    { weight: 100, unit: 'kg', loggedAt: '2026-06-01' },
+    { weight: 220.462262, unit: 'lb', loggedAt: '2026-04-01' },
+  ]
+  it('normalizes mixed units before averages, extrema and 30-day change', () => {
+    const result = bodyWeightSummary(entries, 'kg', new Date('2026-06-01T12:00:00Z'))
+    expect(result.stats).toEqual({ current: 100, heaviest: 100, lightest: 100, change30d: 0 })
+    expect(result.chartData.map((p) => p.rollingAvg)).toEqual([100, 100])
+    expect(bodyWeightSummary(entries, 'lb').stats?.current).toBe(220.5)
+  })
+  it('handles no measurements', () => {
+    expect(bodyWeightSummary([], 'kg')).toEqual({ chartData: [], stats: null })
   })
 })
 

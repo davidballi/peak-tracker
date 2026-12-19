@@ -1,76 +1,194 @@
-import { describe, it, expect, vi } from 'vitest'
-import { dedupeForkedExercises } from './seed'
+/// <reference types="node" />
+import { DatabaseSync } from 'node:sqlite'
+import { readFileSync } from 'node:fs'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import type Database from '@tauri-apps/plugin-sql'
+import { createProgramFromBuilder, forkTemplate, seedIfNeeded } from './seed'
+import type { GeneratedProgram } from './program-generator'
 
-interface ExecCall {
-  sql: string
-  params: unknown[]
+const state = vi.hoisted(() => ({ db: null as unknown as Database, sqlite: null as unknown as DatabaseSync, depth: 0 }))
+vi.mock('./db', () => ({
+  getDb: async () => state.db,
+  withWriteLock: async (fn: () => Promise<unknown>) => fn(),
+  withTransaction: async (fn: (db: Database) => Promise<unknown>) => {
+    if (state.depth) throw new Error('Nested transaction')
+    state.depth++
+    state.sqlite.exec('BEGIN')
+    try {
+      const result = await fn(state.db)
+      state.sqlite.exec('COMMIT')
+      return result
+    } catch (error) {
+      state.sqlite.exec('ROLLBACK')
+      throw error
+    } finally {
+      state.depth--
+    }
+  },
+}))
+
+function migration(name: string) {
+  state.sqlite.exec(readFileSync(new URL(`../../src-tauri/migrations/${name}.sql`, import.meta.url), 'utf8'))
+}
+function rows(sql: string) { return state.sqlite.prepare(sql).all() }
+function fixture() {
+  state.sqlite.exec(`
+    INSERT INTO program_templates (id, name) VALUES ('peak-strength-v1', 'Wave');
+    INSERT INTO programs (id, name, source_template_id, is_active) VALUES ('p', 'Custom name', 'peak-strength-v1', 1);
+    INSERT INTO days (id, program_id, day_index, name) VALUES ('empty', 'p', 0, 'Empty'), ('ohp', 'p', 1, 'Renamed'), ('squat', 'p', 2, 'Renamed');
+    INSERT INTO exercises (id, day_id, exercise_index, exercise_key, name, category) VALUES
+      ('s', 'squat', 0, 'squat', 'Custom squat', 'absolute'),
+      ('o', 'ohp', 0, 'ohp', 'Custom press', 'absolute'),
+      ('a', 'ohp', 8, 'row', 'Custom row', 'acc');
+    INSERT INTO exercises (id, day_id, exercise_index, exercise_key, name, category, archived_at)
+      VALUES ('archived', 'ohp', 100, 'old', 'Archived', 'acc', '2026-01-01');
+  `)
 }
 
-type DedupeDb = Parameters<typeof dedupeForkedExercises>[0]
+beforeEach(() => {
+  state.sqlite = new DatabaseSync(':memory:')
+  state.sqlite.exec('PRAGMA foreign_keys = ON')
+  state.db = {
+    execute: async (sql: string, params: unknown[] = []) => state.sqlite.prepare(sql).run(...params as never[]),
+    select: async (sql: string, params: unknown[] = []) => state.sqlite.prepare(sql).all(...params as never[]),
+  } as unknown as Database
+  migration('001_initial_schema')
+  migration('008_archive_exercises')
+})
+afterEach(() => state.sqlite.close())
 
-function fakeDb(selectResponses: Array<unknown[]>) {
-  const executes: ExecCall[] = []
-  let selectCall = 0
-  const db = {
-    select: vi.fn(async () => selectResponses[selectCall++] ?? []),
-    execute: vi.fn(async (sql: string, params: unknown[] = []) => {
-      executes.push({ sql, params })
-    }),
-  }
-  return { executes, db: db as unknown as DedupeDb }
-}
-
-describe('dedupeForkedExercises', () => {
-  it('does nothing when there are no duplicates', async () => {
-    const { executes, db } = fakeDb([[]])
-    await dedupeForkedExercises(db)
-    expect(executes).toEqual([])
-  })
-
-  it('ignores archived exercises entirely', async () => {
-    const { db } = fakeDb([[]])
-    await dedupeForkedExercises(db)
-
-    // Archived exercises may legitimately share (day_id, exercise_index) with
-    // active ones — they must be neither dupe candidates nor keepers.
-    const [sql] = (db.select as ReturnType<typeof vi.fn>).mock.calls[0] as [string]
-    expect(sql).toContain('e.archived_at IS NULL')
-    expect(sql).toContain('e2.archived_at IS NULL')
-    expect(sql).toContain('e3.archived_at IS NULL')
-  })
-
-  it('re-points user data to the kept exercise instead of deleting it', async () => {
-    const { executes, db } = fakeDb([
-      [{ dupe_id: 'dupe-1', keep_id: 'keep-1' }], // duplicate exercises
-      [], // wave_configs for dupe
+describe('SQLite migration regressions', () => {
+  it('upgrades empty and reordered days using live lift identity', () => {
+    fixture()
+    migration('011_knee_resilience_revision')
+    migration('012_add_landmine_press')
+    expect(rows("SELECT exercise_key, day_id FROM exercises WHERE exercise_key IN ('spanish_squat_iso', 'side_lying_abd', 'landmine_press') ORDER BY exercise_key")).toEqual([
+      { exercise_key: 'landmine_press', day_id: 'ohp' },
+      { exercise_key: 'side_lying_abd', day_id: 'ohp' },
+      { exercise_key: 'spanish_squat_iso', day_id: 'squat' },
     ])
-    await dedupeForkedExercises(db)
+    expect(rows("SELECT * FROM exercises WHERE day_id = 'empty'")).toEqual([])
+    expect(rows("SELECT exercise_index FROM exercises WHERE exercise_key = 'side_lying_abd'")).toEqual([{ exercise_index: 10 }])
+    const snapshot = rows('SELECT * FROM exercises ORDER BY id')
+    migration('011_knee_resilience_revision')
+    migration('012_add_landmine_press')
+    expect(rows('SELECT * FROM exercises ORDER BY id')).toEqual(snapshot)
+  })
 
-    const sqls = executes.map((e) => e.sql)
+  it.each(['archived lifts', 'custom programs'])('does not target %s', (scenario) => {
+    fixture()
+    state.sqlite.exec(scenario === 'archived lifts'
+      ? "UPDATE exercises SET archived_at = '2026-01-01' WHERE id IN ('o', 's')"
+      : 'UPDATE programs SET source_template_id = NULL')
+    migration('011_knee_resilience_revision')
+    migration('012_add_landmine_press')
+    expect(rows('SELECT COUNT(*) AS n FROM exercises')).toEqual([{ n: 4 }])
+  })
 
-    // training_maxes history must survive — re-pointed, never deleted
-    expect(sqls.some((s) => s.includes('DELETE FROM training_maxes'))).toBe(false)
-    const tmUpdate = executes.find((e) => /UPDATE training_maxes SET exercise_id/.test(e.sql))
-    expect(tmUpdate?.params).toEqual(['keep-1', 'dupe-1'])
+  it('startup preserves distinct same-slot exercises and both histories', async () => {
+    fixture()
+    state.sqlite.exec(`
+      UPDATE exercises SET exercise_index = 0 WHERE id = 'a';
+      INSERT INTO workout_logs (id, program_id, day_id, block_num, week_index) VALUES ('w', 'p', 'ohp', 1, 0);
+      INSERT INTO set_logs (id, workout_log_id, exercise_id, set_index, weight) VALUES ('l1', 'w', 'o', 0, 100), ('l2', 'w', 'a', 0, 50);
+      INSERT INTO exercise_templates (id, template_id, day_index, exercise_index, exercise_key, name, category) VALUES
+        ('peak-strength-v1_d0_e0', 'peak-strength-v1', 0, 0, 'squat', 'Squat', 'absolute'),
+        ('legacy-uuid', 'peak-strength-v1', 0, 0, 'row', 'Row', 'acc');
+    `)
+    const exercises = rows('SELECT * FROM exercises ORDER BY id')
+    const logs = rows('SELECT * FROM set_logs ORDER BY id')
+    const templates = rows("SELECT * FROM exercise_templates WHERE template_id = 'peak-strength-v1' ORDER BY id")
+    await seedIfNeeded()
+    expect(rows('SELECT * FROM exercises ORDER BY id')).toEqual(exercises)
+    expect(rows('SELECT * FROM set_logs ORDER BY id')).toEqual(logs)
+    expect(rows("SELECT * FROM exercise_templates WHERE template_id = 'peak-strength-v1' ORDER BY id")).toEqual(templates)
+  })
 
-    // set_logs re-pointed (OR IGNORE for unique-index collisions), leftovers cleaned
-    const slUpdate = executes.find((e) => /UPDATE OR IGNORE set_logs SET exercise_id/.test(e.sql))
-    expect(slUpdate?.params).toEqual(['keep-1', 'dupe-1'])
-    const slDelete = executes.find((e) => /DELETE FROM set_logs WHERE exercise_id/.test(e.sql))
-    expect(slDelete?.params).toEqual(['dupe-1'])
+  it('repairs active gaps and collisions without changing identity, customization or history', async () => {
+    fixture()
+    state.sqlite.exec(`
+      UPDATE exercises SET exercise_index = 0 WHERE id = 'a';
+      INSERT INTO workout_logs (id, program_id, day_id, block_num, week_index) VALUES ('w', 'p', 'ohp', 1, 0);
+      INSERT INTO set_logs (id, workout_log_id, exercise_id, set_index, weight) VALUES ('l1', 'w', 'o', 0, 100), ('l2', 'w', 'a', 0, 50);
+      INSERT INTO training_maxes (id, exercise_id, value, block_num) VALUES ('tm', 'a', 123, 1);
+    `)
+    const history = rows('SELECT * FROM set_logs ORDER BY id')
+    const maxes = rows('SELECT * FROM training_maxes')
+    migration('015_normalize_active_exercise_indices')
+    await seedIfNeeded()
+    await seedIfNeeded()
+    expect(rows("SELECT id, exercise_index, name FROM exercises WHERE day_id = 'ohp' AND archived_at IS NULL ORDER BY exercise_index")).toEqual([
+      { id: 'o', exercise_index: 0, name: 'Custom press' },
+      { id: 'a', exercise_index: 1, name: 'Custom row' },
+    ])
+    expect(rows('SELECT * FROM set_logs ORDER BY id')).toEqual(history)
+    expect(rows('SELECT * FROM training_maxes')).toEqual(maxes)
+    expect(rows("SELECT exercise_index FROM exercises WHERE id = 'archived'")).toEqual([{ exercise_index: 100 }])
+    const repaired = rows('SELECT * FROM exercises ORDER BY id')
+    migration('015_normalize_active_exercise_indices')
+    expect(rows('SELECT * FROM exercises ORDER BY id')).toEqual(repaired)
+  })
 
-    // notes and goals follow the kept exercise
-    expect(executes.find((e) => /UPDATE exercise_notes SET exercise_id/.test(e.sql))?.params).toEqual(['keep-1', 'dupe-1'])
-    expect(executes.find((e) => /UPDATE strength_goals SET exercise_id/.test(e.sql))?.params).toEqual(['keep-1', 'dupe-1'])
+  it('forward repair preserves a customized, logged accessory previously placed on the wrong day', () => {
+    fixture()
+    state.sqlite.exec(`
+      INSERT INTO exercises (id, day_id, exercise_index, exercise_key, name, category, sets, note)
+        VALUES ('misplaced', 'squat', 12, 'landmine_press', 'My custom press', 'acc', 7, 'My cue');
+      INSERT INTO workout_logs (id, program_id, day_id, block_num, week_index) VALUES ('w', 'p', 'squat', 1, 0);
+      INSERT INTO set_logs (id, workout_log_id, exercise_id, set_index, weight) VALUES ('l', 'w', 'misplaced', 0, 65);
+      INSERT INTO exercise_notes (id, exercise_id, note) VALUES ('n', 'misplaced', 'Personal');
+      INSERT INTO strength_goals (id, exercise_id, target_value) VALUES ('g', 'misplaced', 80);
+    `)
+    const logs = rows('SELECT * FROM set_logs')
+    const notes = rows('SELECT * FROM exercise_notes')
+    const goals = rows('SELECT * FROM strength_goals')
+    migration('015_normalize_active_exercise_indices')
+    expect(rows("SELECT id, day_id, name, sets, note, exercise_index FROM exercises WHERE id = 'misplaced'")).toEqual([
+      { id: 'misplaced', day_id: 'squat', name: 'My custom press', sets: 7, note: 'My cue', exercise_index: 1 },
+    ])
+    expect(rows('SELECT * FROM set_logs')).toEqual(logs)
+    expect(rows('SELECT * FROM exercise_notes')).toEqual(notes)
+    expect(rows('SELECT * FROM strength_goals')).toEqual(goals)
+  })
+})
 
-    // the duplicate exercise row itself is removed
-    const exDelete = executes.find((e) => /DELETE FROM exercises WHERE id/.test(e.sql))
-    expect(exDelete?.params).toEqual(['dupe-1'])
+describe('SQLite transaction contract', () => {
+  it('rolls back all templates on a late seed failure and retries cleanly', async () => {
+    state.sqlite.exec(`CREATE TRIGGER fail_seed BEFORE INSERT ON wave_week_set_templates BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+    await expect(seedIfNeeded()).rejects.toThrow('injected')
+    expect(rows('SELECT * FROM program_templates')).toEqual([])
+    state.sqlite.exec('DROP TRIGGER fail_seed')
+    await seedIfNeeded()
+    const count = rows('SELECT COUNT(*) AS n FROM exercise_templates')
+    await seedIfNeeded()
+    expect(rows('SELECT COUNT(*) AS n FROM exercise_templates')).toEqual(count)
+  })
 
-    // re-points happen before the exercise delete (FK + cascade safety)
-    const deleteIdx = sqls.findIndex((s) => /DELETE FROM exercises WHERE id/.test(s))
-    const tmIdx = sqls.findIndex((s) => /UPDATE training_maxes/.test(s))
-    expect(tmIdx).toBeGreaterThanOrEqual(0)
-    expect(tmIdx).toBeLessThan(deleteIdx)
+  it('rolls back fork children and active-program changes on a late failure', async () => {
+    await seedIfNeeded()
+    state.sqlite.exec(`INSERT INTO programs (id, name, is_active) VALUES ('original', 'Original', 1);
+      CREATE TRIGGER fail_fork BEFORE INSERT ON training_maxes BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+    await expect(forkTemplate('peak-strength-v1')).rejects.toThrow('injected')
+    expect(rows('SELECT id, is_active FROM programs')).toEqual([{ id: 'original', is_active: 1 }])
+    expect(rows('SELECT * FROM days')).toEqual([])
+    expect(rows('SELECT * FROM wave_week_sets')).toEqual([])
+    state.sqlite.exec('DROP TRIGGER fail_fork')
+    const id = await forkTemplate('peak-strength-v1')
+    expect(rows('SELECT id FROM programs WHERE is_active = 1')).toEqual([{ id }])
+    expect(rows('SELECT * FROM wave_week_sets').length).toBeGreaterThan(0)
+  })
+
+  it('rolls back custom program wave creation and preserves the old active program', async () => {
+    state.sqlite.exec(`INSERT INTO programs (id, name, is_active) VALUES ('original', 'Original', 1);
+      CREATE TRIGGER fail_custom BEFORE INSERT ON training_maxes BEGIN SELECT RAISE(ABORT, 'injected'); END`)
+    const program = { name: 'Custom', days: [{ name: 'Day', subtitle: '', focus: '', exercises: [{ key: 'squat', name: 'Squat', category: 'absolute', isWave: true, baseMax: 200, note: '' }] }] } as GeneratedProgram
+    await expect(createProgramFromBuilder(program)).rejects.toThrow('injected')
+    expect(rows('SELECT id, is_active FROM programs')).toEqual([{ id: 'original', is_active: 1 }])
+    expect(rows('SELECT * FROM exercises')).toEqual([])
+    expect(rows('SELECT * FROM wave_week_sets')).toEqual([])
+    state.sqlite.exec('DROP TRIGGER fail_custom')
+    const id = await createProgramFromBuilder(program)
+    expect(rows('SELECT id FROM programs WHERE is_active = 1')).toEqual([{ id }])
+    expect(rows('SELECT * FROM wave_week_sets').length).toBeGreaterThan(0)
   })
 })

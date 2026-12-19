@@ -1,7 +1,7 @@
-import { useState, useCallback, useRef } from 'react'
+import { useState, useCallback } from 'react'
 import { motion, AnimatePresence } from 'framer-motion'
 import { v4 as uuid } from 'uuid'
-import { getDb } from '../../lib/db'
+import { withTransaction } from '../../lib/db'
 import { validateWeight } from '../../lib/calc'
 import { advanceBlock, rollbackBlock } from '../../lib/blocks'
 import { ConfirmModal } from '../ui/ConfirmModal'
@@ -16,8 +16,10 @@ interface WorkoutControlsProps {
   cycle: number
   waveExercises: ExerciseWithWave[]
   getEffectiveMax: (exerciseId: string) => number
-  onWeekChange: (week: number) => void
-  onAdvance: () => void
+  onWeekChange: (week: number) => void | Promise<void>
+  onAdvance: () => void | Promise<void>
+  busy: boolean
+  runAction: (action: () => void | Promise<void>) => Promise<void>
 }
 
 export function WorkoutControls({
@@ -29,57 +31,43 @@ export function WorkoutControls({
   getEffectiveMax,
   onWeekChange,
   onAdvance,
+  busy,
+  runAction,
 }: WorkoutControlsProps) {
   const [expanded, setExpanded] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editValue, setEditValue] = useState('')
-  const [advancing, setAdvancing] = useState(false)
-  const advancingRef = useRef(false)
   const [showBlockConfirm, setShowBlockConfirm] = useState(false)
   const [showRollbackConfirm, setShowRollbackConfirm] = useState(false)
-  const [rollingBack, setRollingBack] = useState(false)
-  const rollingBackRef = useRef(false)
 
   const handleSaveMax = useCallback(
-    async (exerciseId: string) => {
+    (exerciseId: string) => runAction(async () => {
       const raw = parseFloat(editValue)
       const val = validateWeight(raw)
       if (val === null || val <= 0) {
         setEditingId(null)
         return
       }
-      const db = await getDb()
-      await db.execute(
-        `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, ?, 'manual')`,
-        [uuid(), exerciseId, val, blockNum],
-      )
+      await withTransaction(async (db) => {
+        await db.execute(
+          `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, ?, 'manual')`,
+          [uuid(), exerciseId, val, blockNum],
+        )
+      })
       setEditingId(null)
-      onAdvance()
-    },
-    [editValue, blockNum, onAdvance],
+      await onAdvance()
+    }),
+    [editValue, blockNum, onAdvance, runAction],
   )
 
-  const handleAdvanceWeek = useCallback(async () => {
-    if (advancingRef.current) return
-    advancingRef.current = true
-    setAdvancing(true)
-
-    try {
-      const db = await getDb()
-
+  const handleAdvanceWeek = useCallback(() => runAction(async () => {
       if (currentWeek < 3) {
-        const nextWeek = currentWeek + 1
-        await db.execute(`UPDATE programs SET current_week = ? WHERE id = ?`, [nextWeek, programId])
-        onWeekChange(nextWeek)
+        await onWeekChange(currentWeek + 1)
       } else {
-        await advanceBlock(programId, blockNum, cycle, waveExercises, getEffectiveMax)
-        onAdvance()
+        await advanceBlock(programId, blockNum, cycle)
+        await onAdvance()
       }
-    } finally {
-      advancingRef.current = false
-      setAdvancing(false)
-    }
-  }, [currentWeek, programId, blockNum, cycle, waveExercises, getEffectiveMax, onAdvance, onWeekChange])
+  }), [currentWeek, programId, blockNum, cycle, onAdvance, onWeekChange, runAction])
 
   const handleAdvanceClick = useCallback(() => {
     if (currentWeek >= 3) {
@@ -89,18 +77,10 @@ export function WorkoutControls({
     }
   }, [currentWeek, handleAdvanceWeek])
 
-  const handleRollback = useCallback(async () => {
-    if (rollingBackRef.current) return
-    rollingBackRef.current = true
-    setRollingBack(true)
-    try {
-      await rollbackBlock(programId, blockNum, waveExercises, getEffectiveMax)
-      onAdvance()
-    } finally {
-      rollingBackRef.current = false
-      setRollingBack(false)
-    }
-  }, [programId, blockNum, waveExercises, getEffectiveMax, onAdvance])
+  const handleRollback = useCallback(() => runAction(async () => {
+    await rollbackBlock(programId, blockNum, cycle)
+    await onAdvance()
+  }), [programId, blockNum, cycle, onAdvance, runAction])
 
   return (
     <div className="border-b border-border">
@@ -141,7 +121,8 @@ export function WorkoutControls({
                 {[0, 1, 2, 3].map((w) => (
                   <button
                     key={w}
-                    onClick={() => onWeekChange(w)}
+                    disabled={busy}
+                    onClick={() => void runAction(() => onWeekChange(w))}
                     className={`flex-1 py-2 min-h-[40px] border-none rounded text-[15px] cursor-pointer ${
                       w === currentWeek
                         ? 'bg-accent text-bg'
@@ -166,6 +147,7 @@ export function WorkoutControls({
                           <div className="flex gap-1">
                             <input
                               type="text"
+                              disabled={busy}
                               inputMode="decimal"
                               value={editValue}
                               onChange={(e) => setEditValue(e.target.value)}
@@ -178,6 +160,7 @@ export function WorkoutControls({
                               }}
                             />
                             <button
+                              disabled={busy}
                               onClick={() => handleSaveMax(ex.id)}
                               className="bg-success border-none rounded text-white px-2.5 py-1 min-h-[40px] text-[15px] cursor-pointer"
                             >
@@ -186,6 +169,7 @@ export function WorkoutControls({
                           </div>
                         ) : (
                           <button
+                            disabled={busy}
                             onClick={() => { setEditingId(ex.id); setEditValue(String(mx)) }}
                             className="bg-transparent border border-border-elevated rounded text-accent px-2 py-1 min-h-[40px] text-[15px] cursor-pointer font-mono"
                           >
@@ -201,7 +185,7 @@ export function WorkoutControls({
               {/* Advance button */}
               <button
                 onClick={handleAdvanceClick}
-                disabled={advancing || rollingBack}
+                disabled={busy}
                 className="w-full py-2 border-none rounded-md cursor-pointer bg-success text-white text-[15px] font-semibold disabled:opacity-50"
               >
                 {currentWeek < 3 ? `Advance to Week ${currentWeek + 2}` : 'Start New Block →'}
@@ -210,7 +194,7 @@ export function WorkoutControls({
               {blockNum > 1 && (
                 <button
                   onClick={() => setShowRollbackConfirm(true)}
-                  disabled={advancing || rollingBack}
+                  disabled={busy}
                   className="w-full mt-2 py-2 min-h-[44px] rounded-md cursor-pointer bg-transparent border border-border-elevated text-muted text-[15px] hover:border-accent active:border-accent disabled:opacity-50"
                 >
                   ← Back to Block {blockNum - 1}
@@ -225,6 +209,7 @@ export function WorkoutControls({
                   message="This will advance to the next training block and auto-calculate new training maxes from your Week 3 logs."
                   detail="TM increases are capped at 20% per block for safety."
                   confirmLabel="Start New Block"
+                  loading={busy}
                   onConfirm={() => { setShowBlockConfirm(false); handleAdvanceWeek() }}
                   onCancel={() => setShowBlockConfirm(false)}
                 />
@@ -235,6 +220,7 @@ export function WorkoutControls({
                   message={`This will return to Block ${blockNum - 1} and restore its training maxes.`}
                   detail="Your logged workouts stay in History; you'll get fresh sessions for the re-run. Any training maxes you edited this block will be replaced."
                   confirmLabel="Go Back"
+                  loading={busy}
                   onConfirm={() => { setShowRollbackConfirm(false); handleRollback() }}
                   onCancel={() => setShowRollbackConfirm(false)}
                 />

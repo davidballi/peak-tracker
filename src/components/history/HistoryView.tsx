@@ -1,4 +1,5 @@
-import { useEffect, useState, useMemo } from 'react'
+import { useEffect, useState, useMemo, useRef } from 'react'
+import { preferredHistoryExercise } from '../../lib/history-stats'
 import { getDb } from '../../lib/db'
 import { useHistory } from '../../hooks/useHistory'
 import { useBodyWeight } from '../../hooks/useBodyWeight'
@@ -22,12 +23,23 @@ interface ExRow {
   last_logged: string
 }
 
+interface HistoryExercise {
+  id: string
+  name: string
+  exerciseKey: string
+  lastLogged: string
+}
+
 export function HistoryView({ programId }: HistoryViewProps) {
-  const [exercises, setExercises] = useState<ExRow[]>([])
+  const [exercises, setExercises] = useState<HistoryExercise[]>([])
   const [showOverlay, setShowOverlay] = useState(false)
   const [showBodyWeight, setShowBodyWeight] = useState(false)
+  const [listError, setListError] = useState<string | null>(null)
+  const [listLoading, setListLoading] = useState(true)
+  const [retry, setRetry] = useState(0)
+  const selection = useRef<string | null>(null)
   const dataVersion = useAppStore((s) => s.dataVersion)
-  const { chartData: bwChartData, bwStats, loading: bwLoading } = useBodyWeight()
+  const { chartData: bwChartData, bwStats, loading: bwLoading, error: bwError, unit: bwUnit, reload: reloadBw } = useBodyWeight()
   const {
     selectedExerciseId,
     e1rmData,
@@ -36,6 +48,9 @@ export function HistoryView({ programId }: HistoryViewProps) {
     stats,
     allLiftsData,
     loading,
+    error,
+    overlayLoading,
+    overlayError,
     loadExerciseHistory,
     loadAllLiftsOverlay,
     deleteSetLog,
@@ -43,40 +58,57 @@ export function HistoryView({ programId }: HistoryViewProps) {
 
   // Load exercise list
   useEffect(() => {
-    async function load() {
-      const db = await getDb()
-      const rows = await db.select<ExRow[]>(
-        `SELECT e.id, e.name, e.exercise_key,
-                COALESCE(MAX(sl.logged_at), '') AS last_logged
-         FROM exercises e
-         JOIN days d ON e.day_id = d.id
-         LEFT JOIN set_logs sl ON sl.exercise_id = e.id
-         WHERE d.program_id = ?
-         GROUP BY e.id, e.name, e.exercise_key, d.day_index, e.exercise_index
-         ORDER BY d.day_index, e.exercise_index`,
-        [programId],
-      )
-      setExercises(rows)
+    selection.current = null
+    setExercises([])
+    setShowOverlay(false)
+  }, [programId])
 
-      // Auto-select first main lift that exists in this program (most recently
-      // logged candidate when multiple exercises share the same key/name).
-      for (const ml of MAIN_LIFTS) {
-        const matches = rows.filter((e) => e.exercise_key === ml.id || e.name === ml.name)
-        if (matches.length === 0) continue
-        const best = matches.slice().sort((a, b) => b.last_logged.localeCompare(a.last_logged))[0]
-        loadExerciseHistory(best.id)
-        return
+  useEffect(() => {
+    let cancelled = false
+    setListLoading(true)
+    setListError(null)
+    async function load() {
+      try {
+        const db = await getDb()
+        const rows = await db.select<ExRow[]>(
+          `SELECT e.id, e.name, e.exercise_key,
+                  COALESCE(MAX(sl.logged_at), '') AS last_logged
+           FROM exercises e
+           JOIN days d ON e.day_id = d.id
+           LEFT JOIN set_logs sl ON sl.exercise_id = e.id
+           WHERE d.program_id = ?
+           GROUP BY e.id, e.name, e.exercise_key, d.day_index, e.exercise_index
+           ORDER BY d.day_index, e.exercise_index`,
+          [programId],
+        )
+        if (cancelled) return
+        const options = rows.map((r) => ({
+          id: r.id,
+          name: r.name,
+          exerciseKey: r.exercise_key,
+          lastLogged: r.last_logged,
+        }))
+        setExercises(options)
+        const id = preferredHistoryExercise(options, selection.current)
+        selection.current = id
+        if (id) void loadExerciseHistory(id)
+      } catch (err) {
+        if (!cancelled) setListError(err instanceof Error ? err.message : 'Unable to load exercises')
+      } finally {
+        if (!cancelled) setListLoading(false)
       }
     }
     load()
-  }, [programId, loadExerciseHistory, dataVersion])
+    return () => { cancelled = true }
+  }, [programId, loadExerciseHistory, dataVersion, retry])
 
   // Get color for selected exercise
   const selectedColor = useMemo(() => {
     if (!selectedExerciseId) return '#f5a623'
     const ex = exercises.find((e) => e.id === selectedExerciseId)
     if (!ex) return '#f5a623'
-    const mainLift = MAIN_LIFTS.find((ml) => ml.name === ex.name || ex.exercise_key === ml.id)
+    const mainLift = MAIN_LIFTS.find((ml) => ex.exerciseKey === ml.id)
+      ?? MAIN_LIFTS.find((ml) => ml.name === ex.name)
     return mainLift?.color ?? '#f5a623'
   }, [selectedExerciseId, exercises])
 
@@ -85,11 +117,10 @@ export function HistoryView({ programId }: HistoryViewProps) {
   // the one with the most recent log so duplicates from imports don't win.
   const mainLiftExercises = useMemo(() => {
     return MAIN_LIFTS.map((ml) => {
-      const matches = exercises.filter(
-        (e) => e.exercise_key === ml.id || e.name === ml.name,
-      )
+      const keyed = exercises.filter((e) => e.exerciseKey === ml.id)
+      const matches = keyed.length ? keyed : exercises.filter((e) => e.name === ml.name)
       if (matches.length === 0) return { ...ml, exerciseId: null }
-      const best = matches.slice().sort((a, b) => b.last_logged.localeCompare(a.last_logged))[0]
+      const best = matches.slice().sort((a, b) => b.lastLogged.localeCompare(a.lastLogged))[0]
       return { ...ml, exerciseId: best.id }
     }).filter((ml) => ml.exerciseId !== null)
   }, [exercises])
@@ -99,24 +130,24 @@ export function HistoryView({ programId }: HistoryViewProps) {
       <div className="text-xs font-semibold text-accent mb-3">LIFT HISTORY</div>
 
       {/* Main lift tabs */}
-      {mainLiftExercises.length > 0 && (
+      {(
         <div className="flex gap-1 mb-3 flex-wrap">
           {mainLiftExercises.map((ml) => (
             <button
               key={ml.id}
               onClick={() => {
                 if (ml.exerciseId) {
+                  selection.current = ml.exerciseId
                   loadExerciseHistory(ml.exerciseId)
                   setShowOverlay(false)
                   setShowBodyWeight(false)
                 }
               }}
-              className={`px-2.5 py-1 rounded-md text-[17px] border-none cursor-pointer transition-colors ${
-                !showBodyWeight && selectedExerciseId === ml.exerciseId
-                  ? 'text-bg font-bold'
+              className={`min-h-[44px] min-w-[44px] px-2.5 py-1 rounded-md text-[17px] border-none cursor-pointer transition-colors ${
+                !showOverlay && !showBodyWeight && selectedExerciseId === ml.exerciseId
+                  ? 'bg-accent text-bg font-bold'
                   : 'bg-border text-muted hover:text-bright active:text-bright'
               }`}
-              style={!showBodyWeight && selectedExerciseId === ml.exerciseId ? { background: ml.color } : undefined}
             >
               {ml.name}
             </button>
@@ -127,7 +158,7 @@ export function HistoryView({ programId }: HistoryViewProps) {
               setShowBodyWeight(false)
               loadAllLiftsOverlay()
             }}
-            className={`px-2.5 py-1 rounded-md text-[17px] border-none cursor-pointer transition-colors ${
+            className={`min-h-[44px] min-w-[44px] px-2.5 py-1 rounded-md text-[17px] border-none cursor-pointer transition-colors ${
               showOverlay ? 'bg-accent text-bg font-bold' : 'bg-border text-muted hover:text-bright active:text-bright'
             }`}
           >
@@ -137,8 +168,9 @@ export function HistoryView({ programId }: HistoryViewProps) {
             onClick={() => {
               setShowOverlay(false)
               setShowBodyWeight(true)
+              reloadBw()
             }}
-            className={`px-2.5 py-1 rounded-md text-[17px] border-none cursor-pointer transition-colors ${
+            className={`min-h-[44px] min-w-[44px] px-2.5 py-1 rounded-md text-[17px] border-none cursor-pointer transition-colors ${
               showBodyWeight ? 'bg-accent text-bg font-bold' : 'bg-border text-muted hover:text-bright active:text-bright'
             }`}
           >
@@ -147,10 +179,40 @@ export function HistoryView({ programId }: HistoryViewProps) {
         </div>
       )}
 
-      {loading && <div className="text-center py-8 text-muted text-xs">Loading...</div>}
+      {exercises.length > 0 && (
+        <select
+          aria-label="History exercise"
+          value={selectedExerciseId ?? ''}
+          className="w-full min-h-[44px] text-[16px] bg-input text-bright border border-border rounded-md mb-3 px-2"
+          onChange={(event) => {
+            selection.current = event.target.value
+            setShowBodyWeight(false)
+            setShowOverlay(false)
+            loadExerciseHistory(event.target.value)
+          }}
+        >
+          <option value="" disabled>Select an exercise</option>
+          {exercises.map((exercise) => <option key={exercise.id} value={exercise.id}>{exercise.name}</option>)}
+        </select>
+      )}
+      {(showBodyWeight ? bwLoading : showOverlay ? overlayLoading : loading || listLoading) && <div className="text-center py-8 text-muted text-xs">Loading...</div>}
+      {(showBodyWeight ? bwError : showOverlay ? overlayError : error || listError) && (
+        <div role="alert" className="text-danger text-sm py-3">
+          {showBodyWeight ? bwError : showOverlay ? overlayError : error || listError}
+          <button
+            className="min-h-[44px] min-w-[44px] ml-3 text-accent active:text-bright"
+            onClick={() => {
+              if (showBodyWeight) void reloadBw()
+              else if (showOverlay) void loadAllLiftsOverlay()
+              else setRetry((value) => value + 1)
+            }}
+          >Retry</button>
+        </div>
+      )}
 
-      {!loading && !bwLoading && showBodyWeight && (
+      {!bwLoading && !bwError && showBodyWeight && (
         <>
+          <div className="text-xs text-muted mb-2">Body weight ({bwUnit})</div>
           {bwStats && (
             <div className="grid grid-cols-2 gap-2 mb-4">
               <div className="bg-card border border-border rounded-lg p-3">
@@ -193,7 +255,7 @@ export function HistoryView({ programId }: HistoryViewProps) {
         </>
       )}
 
-      {!loading && !showBodyWeight && showOverlay && <AllLiftsOverlay data={allLiftsData} />}
+      {!overlayLoading && !overlayError && !showBodyWeight && showOverlay && <AllLiftsOverlay data={allLiftsData} />}
 
       {!loading && !showBodyWeight && !showOverlay && stats && (
         <>
@@ -204,7 +266,7 @@ export function HistoryView({ programId }: HistoryViewProps) {
         </>
       )}
 
-      {!loading && !showBodyWeight && !showOverlay && !stats && (
+      {!loading && !listLoading && !error && !listError && !showBodyWeight && !showOverlay && !stats && (
         <div className="text-center py-8 text-faint text-xs">
           Select an exercise to view history.
         </div>
