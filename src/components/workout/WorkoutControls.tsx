@@ -10,6 +10,7 @@ import type { ExerciseWithWave } from '../../types/program'
 const WEEK_LABELS = ['Wk1 (5s)', 'Wk2 (4s)', 'Wk3 (3s)', 'Wk4 (deload)']
 
 interface WorkoutControlsProps {
+  athletic?: boolean
   programId: string
   blockNum: number
   currentWeek: number
@@ -23,6 +24,7 @@ interface WorkoutControlsProps {
 }
 
 export function WorkoutControls({
+  athletic,
   programId,
   blockNum,
   currentWeek,
@@ -101,7 +103,7 @@ export function WorkoutControls({
           <path d="M6 9l6 6 6-6" />
         </svg>
         <span className="text-[15px] text-muted">
-          {WEEK_LABELS[currentWeek]} · Block {blockNum}
+          {(athletic && waveExercises[0]?.weeks?.find(w => w.weekIndex === currentWeek)?.label) || WEEK_LABELS[currentWeek]} · Block {blockNum}
         </span>
       </button>
 
@@ -206,8 +208,8 @@ export function WorkoutControls({
               {showBlockConfirm && (
                 <ConfirmModal
                   title="Start New Block?"
-                  message="This will advance to the next training block and auto-calculate new training maxes from your Week 3 logs."
-                  detail="TM increases are capped at 20% per block for safety."
+                  message={athletic ? 'Start the next block with your current training maxes?' : 'This will advance to the next training block and auto-calculate new training maxes from your Week 3 logs.'}
+                  detail={athletic ? 'Edit individual maxes in the new block when ready.' : 'TM increases are capped at 20% per block for safety.'}
                   confirmLabel="Start New Block"
                   loading={busy}
                   onConfirm={() => { setShowBlockConfirm(false); handleAdvanceWeek() }}

@@ -75,6 +75,16 @@ beforeEach(() => {
 afterEach(() => state.sqlite.close())
 
 describe('advanceBlock', () => {
+  it('carries Athletic maxes forward without inferring increases from plus sets', async () => {
+    state.sqlite.exec(`INSERT INTO program_templates (id, name) VALUES ('531-athletic-v1','Athletic');
+      UPDATE programs SET source_template_id = '531-athletic-v1' WHERE id = 'p'`)
+    tm('manual', 'a', 220)
+    log('plus', 210, 10)
+    await advanceBlock('p', 3, 2)
+    expect(rows('SELECT value FROM training_maxes WHERE block_num = 4 ORDER BY exercise_id'))
+      .toEqual([{ value: 220 }, { value: 100 }])
+  })
+
   it('uses latest authoritative TM with same-second tie breaking and base fallback, without UI data', async () => {
     tm('old', 'a', 250)
     tm('latest', 'a', 300)

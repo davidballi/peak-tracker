@@ -2,6 +2,7 @@ import { v4 as uuid } from 'uuid'
 import type Database from '@tauri-apps/plugin-sql'
 import { withTransaction } from './db'
 import { estimatedOneRepMax, roundToNearest5 } from './calc'
+import { ATHLETIC_ID } from './athletic'
 
 const MAX_TM_INCREASE_RATIO = 1.2
 
@@ -14,8 +15,8 @@ function validatePosition(blockNum: number, cycle: number) {
 
 async function validateProgram(db: Database, programId: string, blockNum: number, cycle: number) {
   validatePosition(blockNum, cycle)
-  const rows = await db.select<Array<{ block_num: number; cycle: number }>>(
-    'SELECT block_num, cycle FROM programs WHERE id = ?', [programId],
+  const rows = await db.select<Array<{ block_num: number; cycle: number; source_template_id: string | null }>>(
+    'SELECT block_num, cycle, source_template_id FROM programs WHERE id = ?', [programId],
   )
   if (!rows.length) throw new Error('Program not found.')
   const { block_num: currentBlock, cycle: currentCycle } = rows[0]
@@ -23,6 +24,7 @@ async function validateProgram(db: Database, programId: string, blockNum: number
   if (currentBlock !== blockNum || currentCycle !== cycle) {
     throw new Error('Stale block request. Refresh the program and try again.')
   }
+  return rows[0].source_template_id
 }
 
 function validateMax(value: number | null, name: string): asserts value is number {
@@ -58,10 +60,17 @@ export async function advanceBlock(
   cycle: number,
 ): Promise<void> {
   await withTransaction(async (db) => {
-    await validateProgram(db, programId, blockNum, cycle)
+    const template = await validateProgram(db, programId, blockNum, cycle)
     const waveExercises = await getWaveExercises(db, programId)
     for (const ex of waveExercises) {
       const currentMax = ex.currentMax
+      if (template === ATHLETIC_ID) {
+        await db.execute(
+          `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, ?, 'carry')`,
+          [uuid(), ex.id, currentMax, blockNum + 1],
+        )
+        continue
+      }
       let bestE1rm = currentMax
 
       const rows = await db.select<Array<{ weight: number; reps: number }>>(

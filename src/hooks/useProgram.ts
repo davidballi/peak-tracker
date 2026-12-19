@@ -3,6 +3,7 @@ import { getDb, withWriteLock } from '../lib/db'
 import type { DayWithExercises, ExerciseWithWave, WaveConfig, WaveWarmup, WaveWeek, WaveWeekSet } from '../types/program'
 
 interface ProgramData {
+  sourceTemplateId: string | null
   id: string
   name: string
   blockNum: number
@@ -13,6 +14,7 @@ interface ProgramData {
 }
 
 interface ProgramRow {
+  source_template_id: string | null
   id: string
   name: string
   block_num: number
@@ -82,7 +84,7 @@ export function useProgram(programId: string) {
     const db = await getDb()
 
     const programs = await db.select<ProgramRow[]>(
-      `SELECT id, name, block_num, current_week, current_day, cycle FROM programs WHERE id = ?`,
+      `SELECT id, name, block_num, current_week, current_day, cycle, source_template_id FROM programs WHERE id = ?`,
       [programId],
     )
     if (programs.length === 0) return
@@ -198,6 +200,7 @@ export function useProgram(programId: string) {
       currentWeek: p.current_week,
       currentDay: p.current_day,
       cycle: p.cycle,
+      sourceTemplateId: p.source_template_id,
       days,
     })
     setLoading(false)
