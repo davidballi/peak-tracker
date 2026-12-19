@@ -3,8 +3,12 @@ import { getWaveSets } from '../../lib/wave'
 import type { ExerciseWithWave } from '../../types/program'
 import type { SetLogState } from '../../hooks/useWorkoutLog'
 import { SetRow } from './SetRow'
+import { movement } from '../../lib/athletic'
 
 interface ExerciseCardProps {
+  athletic?: boolean
+  plus?: boolean
+  round?: number
   exercise: ExerciseWithWave
   weekIndex: number
   currentMax: number
@@ -21,6 +25,9 @@ interface ExerciseCardProps {
 }
 
 export function ExerciseCard({
+  athletic,
+  plus,
+  round,
   exercise,
   weekIndex,
   currentMax,
@@ -58,6 +65,8 @@ export function ExerciseCard({
     }
   }
 
+  const mode = athletic ? movement(exercise.exerciseKey) : undefined
+  const top = plus && exercise.isWave ? sets.filter(s => !s.isWarmup && !s.isBackoff).at(-1) : undefined
   return (
     <div
       className="mb-2 rounded-lg overflow-hidden shadow-card"
@@ -83,8 +92,11 @@ export function ExerciseCard({
               {waveLabel} · TM: {currentMax} lb
             </span>
           )}
-          {exercise.note && !exercise.isWave && (
-            <div className="text-[16px] text-faint mt-0.5">{exercise.note}</div>
+          {top && <div className="text-accent">Last work set: {top.reps}+ · Leave 1–2 reps in reserve</div>}
+          {mode?.bodyweight && <div className="text-muted">BW = 0 · Enter added lb only</div>}
+          {mode?.eachSide && <div className="text-muted">Log reps per side</div>}
+          {exercise.note && !exercise.isWave && !round && (
+            <div className="text-[16px] text-muted mt-0.5">{exercise.note}</div>
           )}
         </div>
         <div className="flex items-center shrink-0">
@@ -114,8 +126,10 @@ export function ExerciseCard({
 
       {/* Sets */}
       <div className="px-2 pb-2">
-        {sets.map((s) => (
+        {sets.filter(s => round == null || round === s.index).map((s) => (
           <SetRow
+            mode={mode}
+            plus={s === top}
             key={s.index}
             set={s}
             exerciseId={exercise.id}

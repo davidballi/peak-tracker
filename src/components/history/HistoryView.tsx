@@ -4,6 +4,7 @@ import { getDb } from '../../lib/db'
 import { useHistory } from '../../hooks/useHistory'
 import { useBodyWeight } from '../../hooks/useBodyWeight'
 import { MAIN_LIFTS } from '../../lib/constants'
+import { ATHLETIC_ID, movement } from '../../lib/athletic'
 import { useAppStore } from '../../store/appStore'
 import { StatCards } from './StatCards'
 import { E1rmChart } from './E1rmChart'
@@ -14,6 +15,7 @@ import { LineChart, Line, XAxis, YAxis, ResponsiveContainer } from 'recharts'
 
 interface HistoryViewProps {
   programId: string
+  sourceTemplateId?: string | null
 }
 
 interface ExRow {
@@ -30,7 +32,7 @@ interface HistoryExercise {
   lastLogged: string
 }
 
-export function HistoryView({ programId }: HistoryViewProps) {
+export function HistoryView({ programId, sourceTemplateId }: HistoryViewProps) {
   const [exercises, setExercises] = useState<HistoryExercise[]>([])
   const [showOverlay, setShowOverlay] = useState(false)
   const [showBodyWeight, setShowBodyWeight] = useState(false)
@@ -55,6 +57,8 @@ export function HistoryView({ programId }: HistoryViewProps) {
     loadAllLiftsOverlay,
     deleteSetLog,
   } = useHistory(programId)
+  const selected = exercises.find(e => e.id === selectedExerciseId)
+  const mode = sourceTemplateId === ATHLETIC_ID && selected ? movement(selected.exerciseKey) : undefined
 
   // Load exercise list
   useEffect(() => {
@@ -259,10 +263,12 @@ export function HistoryView({ programId }: HistoryViewProps) {
 
       {!loading && !showBodyWeight && !showOverlay && stats && (
         <>
-          <StatCards stats={stats} />
-          <E1rmChart data={e1rmData} color={selectedColor} />
-          <VolumeChart data={volumeData} />
-          <SetLogList entries={setLogHistory} onDelete={deleteSetLog} />
+          {!mode?.bodyweight && !mode?.repsOnly && <>
+            <StatCards stats={stats} />
+            <E1rmChart data={e1rmData} color={selectedColor} />
+            <VolumeChart data={volumeData} />
+          </>}
+          <SetLogList entries={setLogHistory} mode={mode} onDelete={deleteSetLog} />
         </>
       )}
 

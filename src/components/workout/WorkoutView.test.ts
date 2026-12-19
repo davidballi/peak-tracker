@@ -60,6 +60,87 @@ afterEach(async () => {
 })
 
 describe('workout display and progression in React', () => {
+  it('shows the selected alternative only and reopens the logged variant after remount', async () => {
+    props.sourceTemplateId = '531-athletic-v1'
+    props.days[0].exercises = ['leg_curl', 'rdl'].map((key, i) => ({
+      ...exercise, id: key, exerciseKey: key, isWave: false, name: i ? 'RDL' : 'Leg Curl',
+    }))
+    await render()
+    expect(container.querySelectorAll('input')).toHaveLength(2)
+    await act(async () => button('RDL').click())
+    await act(async () => button('✓').click())
+    expect(db.execute.mock.calls.find(([sql]) => sql.includes('INTO set_logs'))?.[1][2]).toBe('rdl')
+    expect(container.textContent).toContain('100% complete')
+    await act(async () => root.render(null))
+    await resetWorkoutSessionCache()
+    db.select.mockImplementation(async (sql: string) => sql.includes('FROM workout_logs')
+      ? [{ id: 'workout' }]
+      : [{ id: 'saved', exercise_id: 'rdl', set_index: 0, reps: 5, weight: 0, is_completed: 1 }])
+    await render()
+    expect(button('RDL').getAttribute('aria-pressed')).toBe('true')
+    expect(button('Leg Curl').disabled).toBe(true)
+  })
+
+  it('counts only active movements and pairs the first two rounds before the extra raise', async () => {
+    props.sourceTemplateId = '531-athletic-v1'
+    props.days[0].exercises = ['lateral_raise', 'db_curl', 'box_jump'].map((key, i) => ({
+      ...exercise, id: key, exerciseKey: key, isWave: false, name: key,
+      category: i === 2 ? 'tech' : 'ss', sets: i === 1 ? 2 : 3,
+    }))
+    await render()
+    expect(container.textContent).toContain('Finish · Round 3/3')
+    expect(container.querySelectorAll('input')).toHaveLength(12)
+    await act(async () => button('Skip').click())
+    expect(container.querySelectorAll('input')).toHaveLength(10)
+    await act(async () => button('✓').click())
+    expect(container.textContent).toContain('20% complete')
+  })
+
+  it('keeps elapsed workout time across navigation and pauses per workout', async () => {
+    props.sourceTemplateId = '531-athletic-v1'
+    const storage = new Map<string, string>()
+    vi.stubGlobal('localStorage', { getItem: storage.get.bind(storage), setItem: storage.set.bind(storage) })
+    const now = vi.spyOn(Date, 'now').mockReturnValue(100000)
+    try {
+      await render()
+      await act(async () => button('Start timer').click())
+      await act(async () => root.render(null))
+      now.mockReturnValue(190000)
+      await render()
+      await act(async () => button('Pause').click())
+      expect(container.textContent).toContain('01:30')
+    } finally {
+      now.mockRestore()
+      vi.unstubAllGlobals()
+    }
+  })
+
+  it('shows a minimum only after the rebuild and never on deload', async () => {
+    props.sourceTemplateId = '531-athletic-v1'
+    await render()
+    expect(container.textContent).not.toContain('5+')
+    props.blockNum = 2
+    await render()
+    expect(container.textContent).toContain('5+')
+    props.currentWeek = 3
+    props.days[0].exercises = [{ ...exercise, weeks: [{ ...exercise.weeks![0], weekIndex: 3 }] }]
+    await render()
+    expect(container.textContent).not.toContain('5+')
+  })
+
+  it('logs unweighted dips as zero added load and jumps as reps only', async () => {
+    props.sourceTemplateId = '531-athletic-v1'
+    props.days[0].exercises = ['dips', 'box_jump'].map(key => ({
+      ...exercise, id: key, exerciseKey: key, isWave: false, name: key,
+    }))
+    await render()
+    expect(container.querySelectorAll('input')).toHaveLength(3)
+    expect(container.textContent).toContain('BW')
+    await act(async () => button('✓').click())
+    expect(db.execute.mock.calls.find(([sql]) => sql.includes('INTO set_logs'))?.[1].slice(2, 6))
+      .toEqual(['dips', 0, 0, 5])
+  })
+
   it('hides defaults and blocks progression until parent maxima are ready, then updates from the parent', async () => {
     props.maxesLoading = true
     await render()

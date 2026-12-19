@@ -19,6 +19,7 @@ export function ProgramBrowser({ onBack }: ProgramBrowserProps) {
   const [templates, setTemplates] = useState<TemplateRow[]>([])
   const [forking, setForking] = useState(false)
   const setActiveProgramId = useAppStore((s) => s.setActiveProgramId)
+  const setCurrentView = useAppStore((s) => s.setCurrentView)
 
   useEffect(() => {
     async function load() {
@@ -36,6 +37,7 @@ export function ProgramBrowser({ onBack }: ProgramBrowserProps) {
     try {
       const programId = await forkTemplate(templateId)
       setActiveProgramId(programId)
+      setCurrentView('workout')
     } catch (err) {
       console.error('Failed to fork template:', err)
     } finally {

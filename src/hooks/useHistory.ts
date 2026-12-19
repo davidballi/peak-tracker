@@ -175,7 +175,7 @@ export function useHistory(programId: string) {
            FROM set_logs sl
            JOIN workout_logs wl ON sl.workout_log_id = wl.id
            WHERE sl.exercise_id = ? AND wl.program_id = ?
-             AND sl.weight IS NOT NULL AND sl.weight > 0
+             AND (sl.weight > 0 OR (sl.weight = 0 AND sl.is_completed = 1 AND sl.reps > 0))
            ORDER BY wl.started_at DESC, sl.set_index`,
           [exerciseId, programId],
         )

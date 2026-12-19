@@ -2,13 +2,15 @@ import { useState } from 'react'
 import { estimatedOneRepMax } from '../../lib/calc'
 import { runSuffix } from '../../lib/history-stats'
 import type { SetLogEntry } from '../../hooks/useHistory'
+import type { movement } from '../../lib/athletic'
 
 interface SetLogListProps {
+  mode?: ReturnType<typeof movement>
   entries: SetLogEntry[]
   onDelete: (id: string) => void
 }
 
-export function SetLogList({ entries, onDelete }: SetLogListProps) {
+export function SetLogList({ entries, onDelete, mode }: SetLogListProps) {
   const [confirmId, setConfirmId] = useState<string | null>(null)
 
   if (entries.length === 0) {
@@ -49,10 +51,16 @@ export function SetLogList({ entries, onDelete }: SetLogListProps) {
                 >
                   <div className="flex items-center gap-3">
                     <span className="text-faint w-6">S{entry.setIndex + 1}</span>
-                    <span className="text-accent font-mono">{entry.weight} lb</span>
-                    <span className="text-dim">x</span>
-                    <span className="text-bright font-mono">{entry.reps}</span>
-                    <span className="text-faint">= {e1rm} e1RM</span>
+                    {!mode?.repsOnly && <>
+                      <span className="text-accent font-mono">
+                        {mode?.bodyweight ? (entry.weight ? `BW +${entry.weight} lb` : 'BW') : `${entry.weight} lb`}
+                      </span>
+                      <span className="text-dim">x</span>
+                    </>}
+                    <span className="text-bright font-mono">
+                      {entry.reps}{mode?.eachSide ? '/side' : mode?.repsOnly ? ' reps' : ''}
+                    </span>
+                    {!mode?.bodyweight && !mode?.repsOnly && entry.weight > 0 && <span className="text-faint">= {e1rm} e1RM</span>}
                   </div>
                   {confirmId === entry.id ? (
                     <div className="flex gap-1">

@@ -7,15 +7,18 @@ import { useSettings } from '../../hooks/useSettings'
 import { getDb } from '../../lib/db'
 import { hapticMedium } from '../../lib/haptics'
 import { adoptedDefaultWeight } from '../../lib/default-weight'
+import { ATHLETIC_ID, athleticSlots } from '../../lib/athletic'
 import { DayTabs } from './DayTabs'
 import { ProgressBar } from './ProgressBar'
 import { ExerciseCard, getExerciseTotalSets } from './ExerciseCard'
 import { WorkoutControls } from './WorkoutControls'
 import { RestTimer } from './RestTimer'
+import { WorkoutTimer } from './WorkoutTimer'
 import { NoteModal } from './NoteModal'
 import { ConfirmModal } from '../ui/ConfirmModal'
 
 interface WorkoutViewProps {
+  sourceTemplateId?: string | null
   programId: string
   blockNum: number
   currentWeek: number
@@ -43,6 +46,7 @@ export function WorkoutView(props: WorkoutViewProps) {
 }
 
 function WorkoutViewContent({
+  sourceTemplateId,
   programId,
   blockNum,
   currentWeek,
@@ -67,6 +71,7 @@ function WorkoutViewContent({
 
   const {
     workoutLogId,
+    setLogs,
     getSetLog,
     upsertSetLog,
     toggleComplete,
@@ -146,14 +151,25 @@ function WorkoutViewContent({
     setPendingArchive({ id: exerciseId, dayId: day.id, name: exerciseName, logCount: logs[0]?.cnt ?? 0 })
   }, [day.id])
 
-  // Compute completion percentage
+  const athletic = sourceTemplateId === ATHLETIC_ID
+  const [choices, setChoices] = useState<Record<string, Record<string, string>>>({})
+  const session = workoutLogId ?? ''
+  const slots = useMemo(() => athletic
+    ? athleticSlots(day.exercises, blockNum, currentWeek, choices[session] ?? {}, setLogs)
+    : day.exercises.map(exercise => ({
+      id: exercise.id, options: [exercise], locked: false, canSkip: false, skipped: false, exercise,
+    })), [athletic, day.exercises, blockNum, currentWeek, choices, session, setLogs])
+  function choose(slot: string, id: string) {
+    setChoices(prev => ({ ...prev, [session]: { ...prev[session], [slot]: id } }))
+  }
+
   const exerciseSetsInfo = useMemo(
     () =>
-      day.exercises.map((ex) => ({
+      slots.filter(slot => !slot.skipped).map(({ exercise: ex }) => ({
         id: ex.id,
         totalSets: getExerciseTotalSets(ex, currentWeek, getEffectiveMax(ex.id)),
       })),
-    [day.exercises, currentWeek, getEffectiveMax],
+    [slots, currentWeek, getEffectiveMax],
   )
   const percentage = getCompletionPercentage(exerciseSetsInfo)
 
@@ -200,6 +216,32 @@ function WorkoutViewContent({
     return []
   }, [noteModal, day.id, getPreviousNotes, getPreviousWorkoutNotes])
 
+  function card(ex: ExerciseWithWave, round?: number) {
+    return (
+      <ExerciseCard
+        key={ex.id}
+        exercise={ex}
+        athletic={athletic}
+        round={round}
+        plus={athletic && blockNum > 1 && currentWeek < 3}
+        weekIndex={currentWeek}
+        currentMax={getEffectiveMax(ex.id)}
+        getSetLog={getSetLog}
+        barWeight={settings.barWeight}
+        availablePlates={settings.availablePlates}
+        onWeightChange={handleWeightChange}
+        onRepsChange={handleRepsChange}
+        onToggleComplete={handleToggleComplete}
+        onClearSet={clearSet}
+        onDelete={() => confirmArchiveExercise(ex.id, ex.name)}
+        exerciseNote={exerciseNotes[ex.id]}
+        onNoteClick={() => setNoteModal({ type: 'exercise', exerciseId: ex.id, exerciseName: ex.name })}
+      />
+    )
+  }
+  const pair = athletic ? slots.filter(({ exercise: ex }) =>
+    ex.category === 'ss' && ['lateral_raise', 'db_curl'].includes(ex.exerciseKey)) : []
+
   return (
     <>
       {/* Sticky header */}
@@ -227,6 +269,7 @@ function WorkoutViewContent({
 
       {/* Workout controls (week selector, training maxes, advance) */}
       <WorkoutControls
+        athletic={athletic}
         programId={programId}
         blockNum={blockNum}
         currentWeek={currentWeek}
@@ -248,6 +291,7 @@ function WorkoutViewContent({
       )}
 
       <fieldset disabled={blocked || busy} className="m-0 min-w-0 border-0 p-0">
+      {athletic && workoutLogId && <WorkoutTimer key={workoutLogId} id={workoutLogId} />}
 
       {/* Day header */}
       <div className="px-4 pt-4 pb-2">
@@ -281,26 +325,36 @@ function WorkoutViewContent({
 
       {/* Exercise list */}
       <div className="px-3">
-        {!loading && !maxesLoading && !maxesError && day.exercises.map((ex) => (
-          <ExerciseCard
-            key={ex.id}
-            exercise={ex}
-            weekIndex={currentWeek}
-            currentMax={getEffectiveMax(ex.id)}
-            getSetLog={getSetLog}
-            barWeight={settings.barWeight}
-            availablePlates={settings.availablePlates}
-            onWeightChange={handleWeightChange}
-            onRepsChange={handleRepsChange}
-            onToggleComplete={handleToggleComplete}
-            onClearSet={clearSet}
-            onDelete={() => confirmArchiveExercise(ex.id, ex.name)}
-            exerciseNote={exerciseNotes[ex.id]}
-            onNoteClick={() =>
-              setNoteModal({ type: 'exercise', exerciseId: ex.id, exerciseName: ex.name })
-            }
-          />
-        ))}
+        {!loading && !maxesLoading && !maxesError && slots.map(slot => {
+          const { exercise: ex, options, canSkip, locked, skipped } = slot
+          if (pair.length === 2 && pair.includes(slot)) {
+            if (slot !== pair[0]) return null
+            const rounds = Math.max(...pair.map(s => s.exercise.sets))
+            return <div key={ex.id}>
+              {Array.from({ length: rounds }, (_, i) => {
+                const active = pair.filter(s => i < s.exercise.sets)
+                return <div key={i}>
+                  <div className="py-2 text-muted">{active.length === 2 ? 'Superset' : 'Finish'} · Round {i + 1}/{rounds}</div>
+                  {active.map(s => card(s.exercise, i))}
+                </div>
+              })}
+            </div>
+          }
+          if (options.length === 1 && !canSkip) return card(ex)
+          return <div key={ex.id}>
+            <div className="flex gap-1 mb-1">
+              {options.map(option => (
+                <button key={option.id} disabled={locked} aria-pressed={!skipped && option.id === ex.id}
+                  className="flex-1 min-h-[44px] rounded border border-border text-muted aria-pressed:text-accent aria-pressed:border-accent active:border-accent"
+                  onClick={() => choose(slot.id, option.id)}>{option.name}</button>
+              ))}
+              {canSkip && <button disabled={locked} aria-pressed={skipped} onClick={() => choose(slot.id, 'skip')}
+                className="min-h-[44px] min-w-[44px] px-2 text-muted aria-pressed:text-accent active:text-accent">Skip</button>}
+            </div>
+            {locked && <div className="text-sm text-muted mb-1">Clear logged sets to change this choice.</div>}
+            {!skipped && card(ex)}
+          </div>
+        })}
       </div>
 
       {/* Progression footer */}

@@ -3,8 +3,11 @@ import type { ComputedSet } from '../../lib/wave'
 import type { SetLogState } from '../../hooks/useWorkoutLog'
 import { calculatePlates } from '../../lib/calc'
 import { hapticLight } from '../../lib/haptics'
+import type { movement } from '../../lib/athletic'
 
 interface SetRowProps {
+  mode?: ReturnType<typeof movement>
+  plus?: boolean
   set: ComputedSet | { index: number; label: string; weight: number; reps: number; isWarmup: false; isBackoff: false }
   exerciseId: string
   categoryBadge: string
@@ -18,6 +21,8 @@ interface SetRowProps {
 }
 
 export function SetRow({
+  mode,
+  plus,
   set,
   exerciseId,
   categoryBadge,
@@ -32,7 +37,7 @@ export function SetRow({
   const [confirmClear, setConfirmClear] = useState(false)
 
   const isCompleted = logState?.isCompleted ?? false
-  const displayWeight = logState?.weight ?? set.weight
+  const displayWeight = mode?.repsOnly ? 0 : logState?.weight ?? set.weight
   const displayReps = logState?.reps ?? set.reps
   const hasData = logState !== undefined && (logState.weight != null || logState.reps != null)
 
@@ -97,15 +102,21 @@ export function SetRow({
         </span>
 
         {/* Weight input */}
-        <div className="flex-1 flex items-center gap-0.5">
+        {mode?.repsOnly ? <span className="flex-1 text-muted">Reps</span> : <>
+        <div className="min-w-0 flex-1 flex items-center gap-0.5">
+          {mode?.bodyweight && <button disabled={isCompleted}
+            onClick={() => onWeightChange(exerciseId, set.index, '0')}
+            className="min-h-[44px] min-w-[44px] text-muted aria-pressed:text-accent active:text-accent"
+            aria-pressed={displayWeight === 0}>BW</button>}
           <input
+            aria-label={mode?.bodyweight ? 'Added pounds' : 'Weight in pounds'}
             type="text"
             inputMode="decimal"
             value={displayWeight ?? ''}
             onChange={(e) => onWeightChange(exerciseId, set.index, e.target.value)}
             onFocus={(e) => e.currentTarget.select()}
             readOnly={isCompleted}
-            className={`w-full bg-bg border border-border rounded px-1.5 py-2 text-[18px] font-mono text-right outline-none ${
+            className={`min-w-0 w-full bg-bg border border-border rounded px-1.5 py-2 text-[18px] font-mono text-right outline-none ${
               isCompleted ? 'text-success opacity-60' : 'text-bright focus:border-accent'
             }`}
           />
@@ -113,10 +124,12 @@ export function SetRow({
         </div>
 
         <span className="text-faint text-[17px]">×</span>
+        </>}
 
         {/* Reps input */}
         <div className="w-[50px] flex items-center gap-0.5">
           <input
+            aria-label={mode?.eachSide ? 'Reps per side' : 'Reps'}
             type="text"
             inputMode="decimal"
             value={displayReps ?? ''}
@@ -130,6 +143,7 @@ export function SetRow({
         </div>
 
         {/* Badges */}
+        {plus && <span className="text-accent">{set.reps}+</span>}
         {set.isWarmup && <span className="text-[8px] text-faint tracking-wider">WU</span>}
         {set.isBackoff && <span className="text-[8px] text-superset tracking-wider">BO</span>}
 
@@ -143,7 +157,7 @@ export function SetRow({
           </button>
         )}
       </div>
-      {displayWeight != null && displayWeight > barWeight && (() => {
+      {!mode?.bodyweight && displayWeight != null && displayWeight > barWeight && (() => {
         const plates = calculatePlates(displayWeight, barWeight, availablePlates)
         if (plates.length === 0) return null
         return (

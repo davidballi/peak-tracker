@@ -93,7 +93,7 @@ export default function App() {
     return <LandingPage templates={templates} onBuildNew={() => setShowBuilder(true)} />
   }
 
-  return <MainApp programId={activeProgramId} />
+  return <MainApp key={activeProgramId} programId={activeProgramId} />
 }
 
 interface LandingPageProps {
@@ -275,6 +275,7 @@ function MainApp({ programId }: { programId: string }) {
       case 'workout':
         return (
           <WorkoutView
+            sourceTemplateId={program.sourceTemplateId}
             programId={programId}
             blockNum={program.blockNum}
             currentWeek={program.currentWeek}
@@ -297,7 +298,7 @@ function MainApp({ programId }: { programId: string }) {
         )
 
       case 'history':
-        return <HistoryView programId={programId} />
+        return <HistoryView programId={programId} sourceTemplateId={program.sourceTemplateId} />
 
       case 'programs':
         if (showNewBuilder) {
