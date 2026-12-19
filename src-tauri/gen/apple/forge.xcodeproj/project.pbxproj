@@ -17,7 +17,6 @@
 		74BBA06E0BF960C4D070F939 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9ED59623CDAECEA0E86BB05B /* UIKit.framework */; };
 		760364ED580B5F1B508BAD44 /* Security.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = BD8F6ABEB0E6C427777FE60D /* Security.framework */; };
 		95196B8A6FEB8DB833CAE912 /* Metal.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 1E5012D29F797F77608D2848 /* Metal.framework */; };
-		B018448597775C408D2DF9BC /* libapp.a in Resources */ = {isa = PBXBuildFile; fileRef = 7E087E2D49A9F1BA4A75CBAE /* libapp.a */; };
 		C40974EDCEC48D776ED870B2 /* assets in Resources */ = {isa = PBXBuildFile; fileRef = A24AC089813BF916AD1D62C3 /* assets */; };
 		E77B6A2414117A62E8AA0F71 /* MetalKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 17BFCCD79B1FAC6D0740B22F /* MetalKit.framework */; };
 /* End PBXBuildFile section */
@@ -241,7 +240,6 @@
 				1A69C8FBF702F9C42B68648F /* Assets.xcassets in Resources */,
 				53C33C69D0CA1B05FA235C99 /* LaunchScreen.storyboard in Resources */,
 				C40974EDCEC48D776ED870B2 /* assets in Resources */,
-				B018448597775C408D2DF9BC /* libapp.a in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
