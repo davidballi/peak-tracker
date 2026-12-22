@@ -1,10 +1,17 @@
 import type { ExerciseWithWave } from '../types/program'
+import { roundToNearest5 } from './calc'
 import type { SetLogState } from './workout-session'
 
 export const ATHLETIC_ID = '531-athletic-v1'
 
+export function athleticWarmups(s1Weight: number): [number, number] {
+  if (s1Weight >= 175) return [95, 135]
+  if (s1Weight <= 50) return [45, 45]
+  return [45, Math.max(45, roundToNearest5((45 + s1Weight) / 2))]
+}
+
 const alternatives = [
-  ['pistol', 'step_up'], ['leg_curl', 'rdl'], ['cable_fly', 'push_up'],
+  ['step_up', 'pistol'], ['leg_curl', 'rdl'], ['cable_fly', 'push_up'],
   ['lat_pulldown', 'pull_up'], ['chest_row', 'db_row'], ['face_pull', 'band_pull'],
 ]
 const jumps = ['box_jump', 'broad_jump']
@@ -29,12 +36,14 @@ export function athleticSlots(
   return exercises.flatMap(ex => {
     if (used.has(ex.id)) return []
     const pair = alternatives.find(keys => keys.includes(ex.exerciseKey))
-    const options = pair ? exercises.filter(e => pair.includes(e.exerciseKey)) : [ex]
+    const options = pair
+      ? pair.flatMap(key => exercises.filter(e => e.exerciseKey === key))
+      : [ex]
     options.forEach(e => used.add(e.id))
     const recorded = options.filter(e => logged.has(e.id))
     const canSkip = optional.includes(ex.exerciseKey)
     const choice = choices[ex.id]
-    const selected = recorded.length ? recorded : [options.find(e => e.id === choice) ?? ex]
+    const selected = recorded.length ? recorded : [options.find(e => e.id === choice) ?? options[0]]
     return selected.map(item => {
       const jump = jumps.includes(item.exerciseKey)
       const sets = week === 3 ? Math.ceil(item.sets / 2)

@@ -49,7 +49,7 @@ export function ExerciseCard({
   let waveLabel = ''
 
   if (exercise.isWave && exercise.warmups && exercise.weeks && exercise.weekSets) {
-    const waveSets = getWaveSets(exercise.warmups, exercise.weeks, exercise.weekSets, weekIndex, currentMax)
+    const waveSets = getWaveSets(exercise.warmups, exercise.weeks, exercise.weekSets, weekIndex, currentMax, athletic)
     waveLabel = waveSets.label
     sets = waveSets.all
   } else {
@@ -153,9 +153,10 @@ export function getExerciseTotalSets(
   exercise: ExerciseWithWave,
   weekIndex: number,
   currentMax: number,
+  athletic?: boolean,
 ): number {
   if (exercise.isWave && exercise.warmups && exercise.weeks && exercise.weekSets) {
-    const waveSets = getWaveSets(exercise.warmups, exercise.weeks, exercise.weekSets, weekIndex, currentMax)
+    const waveSets = getWaveSets(exercise.warmups, exercise.weeks, exercise.weekSets, weekIndex, currentMax, athletic)
     return waveSets.all.length
   }
   return exercise.sets

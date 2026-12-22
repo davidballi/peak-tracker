@@ -247,10 +247,9 @@ const FIVE_THREE_ONE_WAVE_WEEKS = [
   { label: 'Wk4 (deload)', sets: [{ reps: 5, pct: 0.40 }, { reps: 5, pct: 0.50 }, { reps: 5, pct: 0.60 }] },
 ]
 
-const FIVE_THREE_ONE_WARMUP = [
+const ATHLETIC_WARMUP = [
   { reps: 5, pct: 0.40 },
   { reps: 5, pct: 0.50 },
-  { reps: 3, pct: 0.60 },
 ]
 
 /**
@@ -274,13 +273,13 @@ export const ATHLETIC_TEMPLATE: ProgramTemplate = {
         {
           id: 'squat', name: 'Back Squat', category: 'absolute', sets: 0, reps: 0, defaultWeight: 0, note: '', isWave: true,
           wave: {
-            warmup: FIVE_THREE_ONE_WARMUP,
+            warmup: ATHLETIC_WARMUP,
             weeks: FIVE_THREE_ONE_WAVE_WEEKS,
             baseMax: 280,
           },
         },
-        { id: 'pistol', name: 'Pistol Squat', category: 'acc', sets: 2, reps: 5, defaultWeight: 0, note: 'Assisted, comfortable ROM. 5 reps per leg.' },
         { id: 'step_up', name: 'Step-Up', category: 'acc', sets: 2, reps: 5, defaultWeight: 0, note: 'Comfortable box height. 5 reps per leg.' },
+        { id: 'pistol', name: 'Pistol Squat', category: 'acc', sets: 2, reps: 5, defaultWeight: 0, note: 'Assisted, comfortable ROM. 5 reps per leg.' },
         { id: 'leg_curl', name: 'Leg Curl', category: 'acc', sets: 3, reps: 12, defaultWeight: 0, note: 'Controlled tempo.' },
         { id: 'rdl', name: 'Romanian Deadlift', category: 'acc', sets: 3, reps: 8, defaultWeight: 0, note: 'Barbell. Hinge at hips, slight knee bend.' },
         { id: 'band_walk', name: 'Band Walk', category: 'acc', sets: 2, reps: 12, defaultWeight: 0, note: 'Keep tension on band. 12 reps per side.' },
@@ -295,7 +294,7 @@ export const ATHLETIC_TEMPLATE: ProgramTemplate = {
         {
           id: 'bench', name: 'Bench Press', category: 'absolute', sets: 0, reps: 0, defaultWeight: 0, note: '', isWave: true,
           wave: {
-            warmup: FIVE_THREE_ONE_WARMUP,
+            warmup: ATHLETIC_WARMUP,
             weeks: FIVE_THREE_ONE_WAVE_WEEKS,
             baseMax: 220,
           },
@@ -316,7 +315,7 @@ export const ATHLETIC_TEMPLATE: ProgramTemplate = {
         {
           id: 'deadlift', name: 'Deadlift', category: 'absolute', sets: 0, reps: 0, defaultWeight: 0, note: '', isWave: true,
           wave: {
-            warmup: FIVE_THREE_ONE_WARMUP,
+            warmup: ATHLETIC_WARMUP,
             weeks: FIVE_THREE_ONE_WAVE_WEEKS,
             baseMax: 290,
           },
@@ -338,7 +337,7 @@ export const ATHLETIC_TEMPLATE: ProgramTemplate = {
         {
           id: 'ohp', name: 'OHP', category: 'absolute', sets: 0, reps: 0, defaultWeight: 0, note: '', isWave: true,
           wave: {
-            warmup: FIVE_THREE_ONE_WARMUP,
+            warmup: ATHLETIC_WARMUP,
             weeks: FIVE_THREE_ONE_WAVE_WEEKS,
             baseMax: 125,
           },

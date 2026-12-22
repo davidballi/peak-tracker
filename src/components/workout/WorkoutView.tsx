@@ -179,9 +179,9 @@ function WorkoutViewContent({
     () =>
       slots.filter(slot => !slot.skipped).map(({ exercise: ex }) => ({
         id: ex.id,
-        totalSets: getExerciseTotalSets(ex, currentWeek, getEffectiveMax(ex.id)),
+        totalSets: getExerciseTotalSets(ex, currentWeek, getEffectiveMax(ex.id), athletic),
       })),
-    [slots, currentWeek, getEffectiveMax],
+    [slots, currentWeek, getEffectiveMax, athletic],
   )
   const percentage = getCompletionPercentage(exerciseSetsInfo)
 

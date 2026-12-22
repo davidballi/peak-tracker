@@ -42,12 +42,16 @@ it('switches from an existing program to Athletic and saves a home session again
     expect(template).toBeDefined()
     await act(async () => template!.click())
     expect(host.textContent).toContain('Squat Day')
+    const stepUpBtn = Array.from(host.querySelectorAll('button')).find(b => b.textContent?.trim() === 'Step-Up')
+    expect(stepUpBtn?.getAttribute('aria-pressed')).toBe('true')
     await click('Romanian Deadlift')
     await click('Skip')
     const inputs = host.querySelectorAll<HTMLInputElement>('input')
-    expect(inputs[10].value).toBe('240')
+    expect(inputs[0].value).toBe('95')
+    expect(inputs[2].value).toBe('135')
+    expect(inputs[8].value).toBe('240')
     const checks = Array.from(host.querySelectorAll('button')).filter(b => b.textContent?.trim() === '✓')
-    await act(async () => checks[8].click())
+    await act(async () => checks[7].click())
     expect(await db.select(`SELECT e.exercise_key, sl.reps, p.source_template_id FROM set_logs sl
       JOIN exercises e ON e.id = sl.exercise_id JOIN workout_logs w ON w.id = sl.workout_log_id
       JOIN programs p ON p.id = w.program_id`))

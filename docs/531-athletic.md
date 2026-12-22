@@ -11,7 +11,7 @@ remaining time for assistance. Skip optional work before cutting rest.
 
 | Day | Primer | Main lift (TM in lb) | Assistance |
 | --- | --- | --- | --- |
-| Mon | Optional low box jump 3×3 | Squat 280 | Assisted pistol or step-up 2×5/leg, leg curl 3×12 or barbell RDL 3×8, band walks 2×12/side |
+| Mon | Optional low box jump 3×3 | Squat 280 | Step-up or assisted pistol 2×5/leg, leg curl 3×12 or barbell RDL 3×8, band walks 2×12/side |
 | Tue | — | Bench 220 | Dips 3×6–10, incline DB press 3×8–12, optional fly or push-up 2×12–15 |
 | Thu | Optional submaximal broad jump 3×3 | Deadlift 290 | Pulldown or pull-up 3×8–12, chest-supported or DB row 3×8–12, face pull or band pull-apart 2×15 |
 | Fri | — | OHP 125 | Landmine rotations 3×6/side, lateral raises 3×12–15 paired with DB curls 2×12, hammer curls 2×12 |

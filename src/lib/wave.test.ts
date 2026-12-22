@@ -95,4 +95,38 @@ describe('getWaveSets', () => {
       expect(result.working[i].index).toBe(warmupCount + i)
     }
   })
+
+  it('uses athletic 2x5 warmups derived from S1 weight', () => {
+    const fiveThreeOneWeeks: Record<string, WaveWeekSet[]> = {
+      wk1: [
+        { id: 's1', waveWeekId: 'wk1', setIndex: 0, reps: 5, percentage: 0.65, isBackoff: false },
+        { id: 's2', waveWeekId: 'wk1', setIndex: 1, reps: 5, percentage: 0.75, isBackoff: false },
+        { id: 's3', waveWeekId: 'wk1', setIndex: 2, reps: 5, percentage: 0.85, isBackoff: false },
+      ],
+      wk4: [
+        { id: 'd1', waveWeekId: 'wk4', setIndex: 0, reps: 5, percentage: 0.40, isBackoff: false },
+      ],
+    }
+
+    // Deadlift TM 290 -> S1 190 (>185): 95x5, 135x5
+    const deadlift = getWaveSets(warmups, weeks, fiveThreeOneWeeks, 0, 290, true)
+    expect(deadlift.warmup.map(s => [s.weight, s.reps])).toEqual([[95, 5], [135, 5]])
+    expect(deadlift.working[0].index).toBe(2)
+
+    // Squat TM 280 -> S1 180: 95x5, 135x5
+    const squat = getWaveSets(warmups, weeks, fiveThreeOneWeeks, 0, 280, true)
+    expect(squat.warmup.map(s => [s.weight, s.reps])).toEqual([[95, 5], [135, 5]])
+
+    // Bench TM 220 -> S1 145: 45x5, 95x5
+    const bench = getWaveSets(warmups, weeks, fiveThreeOneWeeks, 0, 220, true)
+    expect(bench.warmup.map(s => [s.weight, s.reps])).toEqual([[45, 5], [95, 5]])
+
+    // OHP TM 125 -> S1 80 (<135): 45x5, 65x5
+    const ohp = getWaveSets(warmups, weeks, fiveThreeOneWeeks, 0, 125, true)
+    expect(ohp.warmup.map(s => [s.weight, s.reps])).toEqual([[45, 5], [65, 5]])
+
+    // OHP deload -> S1 50: 45x5, 45x5
+    const ohpDeload = getWaveSets(warmups, weeks, fiveThreeOneWeeks, 3, 125, true)
+    expect(ohpDeload.warmup.map(s => [s.weight, s.reps])).toEqual([[45, 5], [45, 5]])
+  })
 })
