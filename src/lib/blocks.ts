@@ -1,7 +1,7 @@
 import { v4 as uuid } from 'uuid'
 import type Database from '@tauri-apps/plugin-sql'
 import { withTransaction } from './db'
-import { estimatedOneRepMax, roundToNearest5 } from './calc'
+import { estimatedOneRepMax, MAX_WEIGHT, roundToNearest5 } from './calc'
 import { ATHLETIC_ID } from './athletic'
 
 import { parseProgression } from '../store/settingsStore'
@@ -30,8 +30,8 @@ async function validateProgram(db: Database, programId: string, blockNum: number
 }
 
 function validateMax(value: number | null, name: string): asserts value is number {
-  if (value === null || !Number.isFinite(value) || value <= 0) {
-    throw new Error(`Invalid training max for ${name}. Set a positive training max and try again.`)
+  if (value === null || !Number.isFinite(value) || value <= 0 || value > MAX_WEIGHT) {
+    throw new Error(`Invalid training max for ${name}. Set a positive training max no higher than ${MAX_WEIGHT} lb and try again.`)
   }
 }
 
@@ -62,7 +62,7 @@ async function getProgressionSettings(db: Database) {
 
 /** Round to a valid plate increment without exceeding the 20% ceiling or decreasing the TM. */
 function cappedTm(currentMax: number, candidate: number): number {
-  const cap = currentMax * MAX_TM_INCREASE_RATIO
+  const cap = Math.min(currentMax * MAX_TM_INCREASE_RATIO, MAX_WEIGHT)
   const roundedCap = roundToNearest5(cap)
   const maxAllowed = roundedCap > cap ? roundedCap - 5 : roundedCap
   return Math.max(currentMax, Math.min(roundToNearest5(candidate), maxAllowed))

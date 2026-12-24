@@ -123,15 +123,24 @@ export function bodyWeightSummary(
   } }
 }
 
+interface MergedBucket {
+  startedAt: string
+  blockNum: number
+  weekIndex: number
+  cycle: number
+  values: Record<string, number>
+}
+
 export type MergedLiftPoint = { label: string; startedAt: string } & Record<string, number | string>
 
 /**
  * Merge per-lift series into one Recharts dataset keyed by label, ordered by
  * each label's earliest startedAt. Label-text ordering would put imported
- * high-block labels (B18 W1) after newer real ones (B2 W1).
+ * high-block labels (B18 W1) after newer real ones (B2 W1). Equal timestamps
+ * use the structured block/week/cycle fields so imported rows are stable.
  */
 export function mergeLiftSeries(data: AllLiftsData[], unit: WeightUnit): MergedLiftPoint[] {
-  const merged = new Map<string, { startedAt: string; values: Record<string, number> }>()
+  const merged = new Map<string, MergedBucket>()
   for (const lift of data) {
     for (const point of lift.data) {
       const startedAt = point.startedAt ?? ''
@@ -141,13 +150,25 @@ export function mergeLiftSeries(data: AllLiftsData[], unit: WeightUnit): MergedL
         existing.values[lift.liftId] = value
         if (startedAt && (!existing.startedAt || startedAt < existing.startedAt)) {
           existing.startedAt = startedAt
+          existing.blockNum = point.blockNum
+          existing.weekIndex = point.weekIndex
+          existing.cycle = point.cycle
         }
       } else {
-        merged.set(point.label, { startedAt, values: { [lift.liftId]: value } })
+        merged.set(point.label, {
+          startedAt,
+          blockNum: point.blockNum,
+          weekIndex: point.weekIndex,
+          cycle: point.cycle,
+          values: { [lift.liftId]: value },
+        })
       }
     }
   }
   return Array.from(merged.entries())
+    .sort(([, a], [, b]) => a.startedAt.localeCompare(b.startedAt)
+      || a.blockNum - b.blockNum
+      || a.weekIndex - b.weekIndex
+      || a.cycle - b.cycle)
     .map(([label, m]) => ({ label, startedAt: m.startedAt, ...m.values }))
-    .sort((a, b) => a.startedAt.localeCompare(b.startedAt))
 }

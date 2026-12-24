@@ -1,5 +1,6 @@
 import { useState, useCallback, useRef, useEffect } from 'react'
-import { getDb } from '../lib/db'
+import { getDb, withWriteLock } from '../lib/db'
+import { flushWorkoutWrites } from './useWorkoutLog'
 import { estimatedOneRepMax } from '../lib/calc'
 import { MAIN_LIFTS } from '../lib/constants'
 import { findMainLiftExerciseId, loadHistoryExercises } from '../lib/main-lifts'
@@ -24,8 +25,8 @@ export interface VolumeDataPoint {
 export interface SetLogEntry {
   id: string
   setIndex: number
-  weight: number
-  reps: number
+  weight: number | null
+  reps: number | null
   isCompleted: boolean
   loggedAt: string
   blockNum: number
@@ -43,8 +44,8 @@ export interface LiftStats {
 interface SetLogRow {
   id: string
   set_index: number
-  weight: number
-  reps: number
+  weight: number | null
+  reps: number | null
   is_completed: number
   logged_at: string
   block_num: number
@@ -56,6 +57,7 @@ interface E1rmRow {
   block_num: number
   week_index: number
   cycle: number
+  started_at: string
   weight: number
   reps: number
 }
@@ -65,6 +67,7 @@ interface VolumeRow {
   week_index: number
   cycle: number
   volume: number
+  started_at: string
 }
 
 interface TmRow {
@@ -117,21 +120,25 @@ export function useHistory(programId: string) {
       setSetLogHistory([])
       setSelectedExerciseId(exerciseId)
       try {
+        // Flush queued set writes before reading so a just-completed set is
+        // reflected immediately when the user switches tabs.
+        await flushWorkoutWrites().catch(() => {})
         const db = await getDb()
 
         // Chronology matters: imported high block numbers can precede current blocks.
         const e1rmRows = await db.select<E1rmRow[]>(
-          `SELECT wl.block_num, wl.week_index, wl.cycle, sl.weight, sl.reps
+          `SELECT wl.block_num, wl.week_index, wl.cycle, wl.started_at, sl.weight, sl.reps
            FROM set_logs sl
            JOIN workout_logs wl ON sl.workout_log_id = wl.id
            WHERE sl.exercise_id = ? AND wl.program_id = ?
              AND sl.is_completed = 1 AND sl.weight > 0 AND sl.reps > 0
-           ORDER BY wl.started_at, sl.set_index`,
+           ORDER BY wl.started_at, wl.block_num, wl.week_index, wl.cycle, sl.set_index`,
           [exerciseId, programId],
         )
 
         // Each rollback generation keeps its own best e1RM per block/week.
         const grouped = new Map<string, { blockNum: number; weekIndex: number; cycle: number; bestE1rm: number }>()
+        const startedAtByGroup = new Map<string, string>()
         for (const r of e1rmRows) {
           const key = `${r.block_num}_${r.week_index}_${r.cycle}`
           const e1rm = estimatedOneRepMax(r.weight, r.reps)
@@ -139,6 +146,7 @@ export function useHistory(programId: string) {
           if (!existing || e1rm > existing.bestE1rm) {
             grouped.set(key, { blockNum: r.block_num, weekIndex: r.week_index, cycle: r.cycle, bestE1rm: e1rm })
           }
+          if (!startedAtByGroup.has(key)) startedAtByGroup.set(key, r.started_at)
         }
         const e1rmPoints = addRollingAverage(
           Array.from(grouped.values()).map((g) => ({
@@ -147,17 +155,19 @@ export function useHistory(programId: string) {
             blockNum: g.blockNum,
             weekIndex: g.weekIndex,
             cycle: g.cycle,
+            startedAt: startedAtByGroup.get(`${g.blockNum}_${g.weekIndex}_${g.cycle}`),
           })),
         )
 
         const volumeRows = await db.select<VolumeRow[]>(
-          `SELECT wl.block_num, wl.week_index, wl.cycle, SUM(sl.weight * sl.reps) as volume
+          `SELECT wl.block_num, wl.week_index, wl.cycle, SUM(sl.weight * sl.reps) as volume,
+                  MIN(wl.started_at) AS started_at
            FROM set_logs sl
            JOIN workout_logs wl ON sl.workout_log_id = wl.id
            WHERE sl.exercise_id = ? AND wl.program_id = ?
              AND sl.is_completed = 1 AND sl.weight > 0 AND sl.reps > 0
            GROUP BY wl.block_num, wl.week_index, wl.cycle
-           ORDER BY MIN(wl.started_at)`,
+           ORDER BY MIN(wl.started_at), wl.block_num, wl.week_index, wl.cycle`,
           [exerciseId, programId],
         )
         const volumes = volumeRows.map((r) => ({
@@ -173,8 +183,8 @@ export function useHistory(programId: string) {
            FROM set_logs sl
            JOIN workout_logs wl ON sl.workout_log_id = wl.id
            WHERE sl.exercise_id = ? AND wl.program_id = ?
-             AND (sl.weight > 0 OR (sl.weight = 0 AND sl.is_completed = 1 AND sl.reps > 0))
-           ORDER BY wl.started_at DESC, sl.set_index`,
+             AND (sl.weight > 0 OR sl.reps > 0)
+           ORDER BY wl.started_at DESC, wl.block_num DESC, wl.week_index DESC, wl.cycle DESC, sl.set_index`,
           [exerciseId, programId],
         )
         const logs = logRows.map((r) => ({
@@ -219,6 +229,7 @@ export function useHistory(programId: string) {
     setOverlayError(null)
     setAllLiftsData([])
     try {
+      await flushWorkoutWrites().catch(() => {})
       const db = await getDb()
       const results: AllLiftsData[] = []
       const exercises = await loadHistoryExercises(db, programId)
@@ -233,7 +244,7 @@ export function useHistory(programId: string) {
            JOIN workout_logs wl ON sl.workout_log_id = wl.id
            WHERE sl.exercise_id = ? AND wl.program_id = ?
              AND sl.is_completed = 1 AND sl.weight > 0 AND sl.reps > 0
-           ORDER BY wl.started_at`,
+           ORDER BY wl.started_at, wl.block_num, wl.week_index, wl.cycle, sl.set_index`,
           [exerciseId, programId],
         )
 
@@ -276,8 +287,13 @@ export function useHistory(programId: string) {
   const deleteSetLog = useCallback(
     async (setLogId: string) => {
       try {
-        const db = await getDb()
-        await db.execute(`DELETE FROM set_logs WHERE id = ?`, [setLogId])
+        // Serialize with queued set writes so an in-flight save cannot recreate
+        // the row after deletion.
+        await flushWorkoutWrites().catch(() => {})
+        await withWriteLock(async () => {
+          const db = await getDb()
+          await db.execute(`DELETE FROM set_logs WHERE id = ?`, [setLogId])
+        })
         // A completed delete must not switch back to an older selection.
         if (selectedExerciseId && selected.current === selectedExerciseId) {
           await loadExerciseHistory(selectedExerciseId)

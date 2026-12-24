@@ -177,6 +177,13 @@ describe('advanceBlock', () => {
     expect(rows("SELECT value FROM training_maxes WHERE exercise_id = 'a' AND source = 'auto'")).toEqual([{ value: 200.1 }])
   })
 
+  it.each([1670, 1999.9, 2000])('keeps a %s lb max within the logging limit after a big week three', async current => {
+    tm('current', 'a', current)
+    log('big', 1900, 10)
+    await advanceBlock('p', 3, 2)
+    expect(rows("SELECT value FROM training_maxes WHERE exercise_id = 'a' AND source = 'auto'")).toEqual([{ value: 2000 }])
+  })
+
   it('uses latest authoritative TM with same-second tie breaking and base fallback, without UI data', async () => {
     tm('old', 'a', 250)
     tm('latest', 'a', 300)
@@ -300,7 +307,7 @@ describe.each([['advance', advanceBlock], ['rollback', rollbackBlock]] as const)
     await expect(action('missing', 3, 2)).rejects.toThrow(/program.*not found/i)
   })
 
-  it.each([0, -5, Infinity])('rejects invalid authoritative TM %s without falling back', async (value) => {
+  it.each([0, -5, 2001, Infinity])('rejects invalid authoritative TM %s without falling back', async (value) => {
     tm('invalid', 'b', value)
     const before = snapshot()
     await expect(action('p', 3, 2)).rejects.toThrow(/training max/i)

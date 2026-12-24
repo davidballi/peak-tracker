@@ -70,6 +70,30 @@ afterEach(async () => {
 })
 
 describe('NoteModal async saving', () => {
+  it('contains keyboard focus and returns it to the opener on dismissal', async () => {
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    try {
+      opener.focus()
+      await render()
+      const dialog = host.querySelector('dialog')!
+      expect(dialog.open).toBe(true)
+      expect(document.activeElement).toBe(host.querySelector('textarea'))
+      const cancel = button('Cancel')
+      await act(async () => {
+        cancel.focus()
+        cancel.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', bubbles: true, cancelable: true }))
+      })
+      expect(document.activeElement).toBe(button('×'))
+      await act(async () => { dialog.dispatchEvent(new Event('cancel', { cancelable: true })) })
+      expect(onClose).toHaveBeenCalledOnce()
+      await act(async () => root.render(null))
+      expect(document.activeElement).toBe(opener)
+    } finally {
+      opener.remove()
+    }
+  })
+
   it('awaits onSave before closing and prevents duplicate saves', async () => {
     const pending = deferred<void>()
     onSave.mockReturnValueOnce(pending.promise)

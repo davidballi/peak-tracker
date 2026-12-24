@@ -5,6 +5,8 @@ import { PEAK_STRENGTH_TEMPLATE, FIVE_THREE_ONE_TEMPLATE, ATHLETIC_TEMPLATE } fr
 import type { ProgramTemplate, TemplateExercise } from '../types/template'
 import type { GeneratedProgram } from './program-generator'
 import { insertDefaultWaveConfig } from './wave-defaults'
+import { MAX_REPS } from './calc'
+import { trainingMaxError, prescriptionError } from './exercise-limits'
 
 export function activateProgram(programId: string): Promise<string> {
   return withTransaction(async (db) => {
@@ -16,12 +18,18 @@ export function activateProgram(programId: string): Promise<string> {
   })
 }
 
-function validateTrainingMax(max: number) {
-  if (!Number.isFinite(max) || max <= 0) throw new Error('Enter a positive training max for each wave exercise.')
+function validateTrainingMax(max: number, name = 'wave exercise') {
+  const error = trainingMaxError(max)
+  if (error) throw new Error(`${name}: ${error}`)
+}
+
+function validatePrescription(sets: number, reps: number, weight: number, name: string) {
+  const error = prescriptionError(sets, reps, weight)
+  if (error) throw new Error(`${name}: ${error}`)
 }
 
 function validateWaveSet(set: { reps: number; percentage: number }, name: string) {
-  if (!Number.isSafeInteger(set.reps) || set.reps <= 0 || !Number.isFinite(set.percentage) || set.percentage <= 0) {
+  if (!Number.isSafeInteger(set.reps) || set.reps <= 0 || set.reps > MAX_REPS || !Number.isFinite(set.percentage) || set.percentage <= 0) {
     throw new Error(`Invalid wave set for ${name}.`)
   }
 }
@@ -68,6 +76,7 @@ async function seedTemplate(db: Database, template: ProgramTemplate): Promise<vo
     const day = template.days[di]
     for (let ei = 0; ei < day.exercises.length; ei++) {
       const ex: TemplateExercise = day.exercises[ei]
+      if (!ex.isWave) validatePrescription(ex.sets, ex.reps, ex.defaultWeight, ex.name)
       const etId = `${template.id}_d${di}_e${ei}`
       await db.execute(
         `INSERT OR IGNORE INTO exercise_templates (id, template_id, day_index, day_name, day_subtitle, day_focus, exercise_index, exercise_key, name, category, sets, reps, default_weight, note, is_wave) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -76,7 +85,7 @@ async function seedTemplate(db: Database, template: ProgramTemplate): Promise<vo
 
       if (ex.isWave) {
         if (!ex.wave) throw new Error(`Missing wave configuration for ${ex.name}.`)
-        validateTrainingMax(ex.wave.baseMax)
+        validateTrainingMax(ex.wave.baseMax, ex.name)
         const wcId = `${etId}_wc`
         await db.execute(
           `INSERT OR IGNORE INTO wave_config_templates (id, exercise_template_id, base_max) VALUES (?, ?, ?)`,
@@ -165,6 +174,7 @@ async function _forkTemplate(db: Database, templateId: string): Promise<string> 
   // Create exercises + wave configs
   for (const et of exerciseTemplates) {
     const dayInfo = dayMap.get(et.day_index)!
+    if (!et.is_wave) validatePrescription(et.sets, et.reps, et.default_weight, et.name)
     const exerciseId = uuid()
     await db.execute(
       `INSERT INTO exercises (id, day_id, exercise_index, exercise_key, name, category, sets, reps, default_weight, note, is_wave) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
@@ -179,7 +189,7 @@ async function _forkTemplate(db: Database, templateId: string): Promise<string> 
       )
       const wc = waveConfigs[0]
       if (!wc) throw new Error(`Missing wave configuration for ${et.name}.`)
-      validateTrainingMax(wc.base_max)
+      validateTrainingMax(wc.base_max, et.name)
       const newWcId = uuid()
       await db.execute(
         `INSERT INTO wave_configs (id, exercise_id, base_max) VALUES (?, ?, ?)`,
@@ -273,6 +283,7 @@ async function _createProgramFromBuilder(db: Database, program: GeneratedProgram
 
       if (ex.isWave) {
         // Wave exercises: sets/reps/weight managed by wave config
+        validateTrainingMax(ex.baseMax, ex.name)
         await db.execute(
           `INSERT INTO exercises (id, day_id, exercise_index, exercise_key, name, category, sets, reps, default_weight, note, is_wave) VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, ?, 1)`,
           [exerciseId, dayId, ei, ex.key, ex.name, ex.category, ex.note],
@@ -281,6 +292,7 @@ async function _createProgramFromBuilder(db: Database, program: GeneratedProgram
         await saveWaveConfig(db, exerciseId, ex.baseMax)
       } else {
         // Standard exercises: use actual sets/reps/weight
+        validatePrescription(ex.sets, ex.reps, ex.defaultWeight, ex.name)
         await db.execute(
           `INSERT INTO exercises (id, day_id, exercise_index, exercise_key, name, category, sets, reps, default_weight, note, is_wave) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0)`,
           [exerciseId, dayId, ei, ex.key, ex.name, ex.category, ex.sets, ex.reps, ex.defaultWeight, ex.note],

@@ -23,6 +23,7 @@ export function useSettings() {
         setSaveError(null)
       } catch (error) {
         setSaveError(`Could not save setting: ${error instanceof Error ? error.message : String(error)}`)
+        throw error
       }
     },
     [updateSetting],

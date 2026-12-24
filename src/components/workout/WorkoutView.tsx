@@ -12,7 +12,6 @@ import { DayTabs } from './DayTabs'
 import { ProgressBar } from './ProgressBar'
 import { ExerciseCard, getExerciseTotalSets } from './ExerciseCard'
 import { WorkoutControls } from './WorkoutControls'
-import { RestTimer } from './RestTimer'
 import { WorkoutTimer } from './WorkoutTimer'
 import { NoteModal } from './NoteModal'
 import { ConfirmModal } from '../ui/ConfirmModal'
@@ -144,6 +143,27 @@ function WorkoutViewContent({
     exerciseName?: string
   } | null>(null)
 
+  const [showBlockConfirm, setShowBlockConfirm] = useState(false)
+  function requestAdvance() {
+    if (currentWeek < 3) void runAction(onAdvanceWeek)
+    else setShowBlockConfirm(true)
+  }
+
+  const labelledMaxes = useMemo(() => {
+    const names = new Set<string>()
+    const repeated = new Set<string>()
+    for (const lift of waveExercises) {
+      if (names.has(lift.name)) repeated.add(lift.name)
+      names.add(lift.name)
+    }
+    if (!repeated.size) return waveExercises
+    return waveExercises.map(lift => {
+      if (!repeated.has(lift.name)) return lift
+      const dayNumber = days.findIndex(item => item.id === lift.dayId) + 1
+      return { ...lift, name: `${lift.name} · Day ${dayNumber}` }
+    })
+  }, [waveExercises, days])
+
   // Archive exercise confirmation
   const [pendingArchive, setPendingArchive] = useState<{
     id: string
@@ -269,7 +289,7 @@ function WorkoutViewContent({
         onRepsChange={handleRepsChange}
         onToggleComplete={handleToggleComplete}
         onClearSet={clearSet}
-        onDelete={() => confirmArchiveExercise(ex.id, ex.name)}
+        onDelete={() => runAction(() => confirmArchiveExercise(ex.id, ex.name))}
         exerciseNote={exerciseNotes[ex.id]}
         onNoteClick={() => setNoteModal({ type: 'exercise', exerciseId: ex.id, exerciseName: ex.name })}
       />
@@ -293,7 +313,7 @@ function WorkoutViewContent({
             <button
               disabled={busy}
               aria-label="Settings"
-              onClick={() => void runAction(onOpenSettings)}
+              onClick={onOpenSettings}
               className="min-w-[44px] min-h-[44px] flex items-center justify-center border rounded-md px-2 py-1 text-[17px] bg-transparent border-border-elevated text-muted hover:border-accent active:border-accent"
             >
               <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.65 1.65 0 0 0 .33 1.82l.06.06a2 2 0 0 1-2.83 2.83l-.06-.06a1.65 1.65 0 0 0-1.82-.33 1.65 1.65 0 0 0-1 1.51V21a2 2 0 0 1-4 0v-.09A1.65 1.65 0 0 0 9 19.4a1.65 1.65 0 0 0-1.82.33l-.06.06a2 2 0 0 1-2.83-2.83l.06-.06A1.65 1.65 0 0 0 4.68 15a1.65 1.65 0 0 0-1.51-1H3a2 2 0 0 1 0-4h.09A1.65 1.65 0 0 0 4.6 9a1.65 1.65 0 0 0-.33-1.82l-.06-.06a2 2 0 0 1 2.83-2.83l.06.06A1.65 1.65 0 0 0 9 4.68a1.65 1.65 0 0 0 1-1.51V3a2 2 0 0 1 4 0v.09a1.65 1.65 0 0 0 1 1.51 1.65 1.65 0 0 0 1.82-.33l.06-.06a2 2 0 0 1 2.83 2.83l-.06.06A1.65 1.65 0 0 0 19.4 9a1.65 1.65 0 0 0 1.51 1H21a2 2 0 0 1 0 4h-.09a1.65 1.65 0 0 0-1.51 1z"/></svg>
@@ -306,15 +326,15 @@ function WorkoutViewContent({
 
       {/* Workout controls (week selector, training maxes, advance) */}
       <WorkoutControls
-        athletic={athletic}
         programId={programId}
         blockNum={blockNum}
         currentWeek={currentWeek}
         cycle={cycle}
-        waveExercises={waveExercises}
+        waveExercises={labelledMaxes}
         getEffectiveMax={getEffectiveMax}
         onWeekChange={onWeekChange}
-        onAdvance={onReload}
+        onAdvance={requestAdvance}
+        onReload={onReload}
         busy={busy || blocked}
         runAction={runAction}
       />
@@ -353,7 +373,7 @@ function WorkoutViewContent({
       <div className="px-4 pt-4 pb-2">
         <div className="flex justify-between items-start">
           <div>
-            <div className="text-lg font-bold text-bright">{day.subtitle}</div>
+            <div className="text-lg font-bold text-bright break-words">{day.subtitle || day.name}</div>
             <div className="text-[17px] text-dim mt-0.5">
               {day.focus} · {percentage}% complete
             </div>
@@ -361,7 +381,7 @@ function WorkoutViewContent({
           <button
             disabled={notesDisabled}
             onClick={() => setNoteModal({ type: 'workout' })}
-            className={`border rounded-lg px-2.5 py-1.5 cursor-pointer flex items-center gap-1 shrink-0 ${
+            className={`border min-h-[44px] rounded-lg px-2.5 py-1.5 cursor-pointer flex items-center gap-1 shrink-0 ${
               workoutNote
                 ? 'bg-accent/[0.125] border-accent'
                 : 'bg-transparent border-border-elevated'
@@ -427,7 +447,7 @@ function WorkoutViewContent({
         ) : currentWeek < 3 ? (
           <button
             disabled={busy || blocked}
-            onClick={() => void runAction(onAdvanceWeek)}
+            onClick={requestAdvance}
             className="w-full py-3 border-none rounded-lg bg-success text-white text-[17px] font-semibold cursor-pointer"
           >
             Advance to Week {currentWeek + 2} →
@@ -435,10 +455,7 @@ function WorkoutViewContent({
         ) : (
           <button
             disabled={busy || blocked}
-            onClick={() => void runAction(() => {
-              hapticMedium()
-              return onAdvanceBlock()
-            })}
+            onClick={requestAdvance}
             className="w-full py-3 border-none rounded-lg bg-accent text-bg text-[17px] font-semibold cursor-pointer"
           >
             Start New Block →
@@ -492,7 +509,23 @@ function WorkoutViewContent({
         />
       )}
 
-      <RestTimer durationSeconds={settings.restTimerSeconds} />
+      {showBlockConfirm && (
+        <ConfirmModal
+          title="Start New Block?"
+          message={athletic ? 'Start the next block with your current training maxes?' : 'Start the next block using the training max strategy selected in Settings?'}
+          detail={athletic ? 'Edit individual maxes in the new block when ready.' : 'TM increases are capped at 20% per block for safety.'}
+          confirmLabel="Start New Block"
+          loading={busy}
+          onConfirm={() => {
+            setShowBlockConfirm(false)
+            void runAction(async () => {
+              await onAdvanceBlock()
+              void hapticMedium()
+            })
+          }}
+          onCancel={() => setShowBlockConfirm(false)}
+        />
+      )}
     </>
   )
 }

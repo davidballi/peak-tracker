@@ -16,7 +16,6 @@ vi.mock('../../lib/db', () => ({
 const preferences = vi.hoisted(() => ({ autoAdvanceWeek: false, barWeight: 45, availablePlates: [45, 25, 10, 5, 2.5], restTimerSeconds: 90 }))
 vi.mock('../../hooks/useSettings', () => ({ useSettings: () => ({ settings: preferences }) }))
 vi.mock('../../hooks/useNotes', () => ({ useNotes: () => ({ exerciseNotes: {}, workoutNote: '' }) }))
-vi.mock('./RestTimer', () => ({ RestTimer: () => null }))
 
 function deferred() {
   let resolve!: () => void
@@ -27,7 +26,7 @@ const exercise: ExerciseWithWave = {
   id: 'lift', dayId: 'day', exerciseIndex: 0, exerciseKey: 'bench', name: 'Bench',
   category: 'absolute', sets: 1, reps: 5, defaultWeight: 0, note: '', isWave: true,
   waveConfig: { id: 'config', exerciseId: 'lift', baseMax: 100 }, warmups: [],
-  weeks: [{ id: 'week', waveConfigId: 'config', weekIndex: 0, label: '5s' }],
+  weeks: [{ id: 'week', waveConfigId: 'config', weekIndex: 0, label: 'Wk1 (5s)' }],
   weekSets: { week: [{ id: 'set', waveWeekId: 'week', setIndex: 0, reps: 5, percentage: 0.5, isBackoff: false }] },
 }
 let root: Root
@@ -62,6 +61,8 @@ afterEach(async () => {
   await act(async () => root.unmount())
   useSettingsStore.getState().setRaw({})
   preferences.autoAdvanceWeek = false
+  preferences.barWeight = 45
+  preferences.availablePlates = [45, 25, 10, 5, 2.5]
   await resetWorkoutSessionCache()
   container.remove()
 })
@@ -114,6 +115,8 @@ describe('workout display and progression in React', () => {
 
   it('keeps decimal input and saves canonical pounds without converting prefills twice', async () => {
     useSettingsStore.getState().setRaw({ unit_system: 'kg' })
+    preferences.barWeight = 20
+    preferences.availablePlates = [25, 20, 15, 10, 5, 2.5, 1.25]
     await render()
     expect(container.textContent).toContain('TM: 90.72 kg')
     const input = container.querySelector<HTMLInputElement>('[aria-label="Weight in kilograms"]')!
@@ -127,7 +130,8 @@ describe('workout display and progression in React', () => {
     }
     await act(async () => button('✓').click())
     expect(db.execute.mock.calls.at(-1)?.[1][4]).toBeCloseTo(49.604, 2)
-    expect(container.textContent).toContain('No exact plate combination')
+    expect(container.textContent).toContain('1.25')
+    expect(container.textContent).not.toContain('No exact plate combination')
   })
 
   it('preserves the exact load if the displayed kg value is retyped', async () => {
@@ -331,6 +335,57 @@ describe('workout display and progression in React', () => {
     expect(props.onAdvanceWeek).toHaveBeenCalledOnce()
     await act(async () => progress.resolve())
     expect(button('Advance to Week 2 →').disabled).toBe(false)
+  })
+
+  it.each([[1, 'Wk2 (3s)'], [2, 'Wk3 (1s)']] as const)('uses the configured Classic week label at index %i', async (weekIndex, label) => {
+    props.sourceTemplateId = '531-classic-v1'
+    props.currentWeek = weekIndex
+    props.waveExercises = [{ ...exercise, weeks: [{ id: 'week', waveConfigId: 'config', weekIndex, label }] }]
+    props.days[0].exercises = props.waveExercises
+    await render()
+    await act(async () => button(`${label} · Block 1`).click())
+    expect(button(`Advance to Week ${weekIndex + 2}`).disabled).toBe(false)
+  })
+
+  it('advances from the panel via the same day-reset path as the footer, not manual week selection', async () => {
+    props.days.push({ ...props.days[0], id: 'day-2', dayIndex: 1, name: 'Day 2' })
+    props.currentDay = 1
+    await render()
+    await act(async () => button('Wk1 (5s) · Block 1').click())
+    await act(async () => button('Advance to Week 2').click())
+    expect(props.onAdvanceWeek).toHaveBeenCalledOnce()
+    expect(props.onWeekChange).not.toHaveBeenCalled()
+    await act(async () => button('W3').click())
+    expect(props.onWeekChange).toHaveBeenCalledWith(2)
+  })
+
+  it.each(['footer', 'panel'])('requires confirmation for the %s before starting a block', async (entry) => {
+    props.currentWeek = 3
+    await render()
+    if (entry === 'panel') await act(async () => button('Wk4 (deload) · Block 1').click())
+    const open = () => act(async () => button('Start New Block →').click())
+    await open()
+    expect(props.onAdvanceBlock).not.toHaveBeenCalled()
+    const modalButton = (label: string) => [...document.querySelectorAll('dialog button')]
+      .find(item => item.textContent === label) as HTMLButtonElement
+    await act(async () => modalButton('Cancel').click())
+    expect(props.onAdvanceBlock).not.toHaveBeenCalled()
+    await open()
+    await act(async () => modalButton('Start New Block').click())
+    expect(props.onAdvanceBlock).toHaveBeenCalledOnce()
+  })
+
+  it('keeps Settings reachable during loading and failed saves', async () => {
+    props.maxesLoading = true
+    await render()
+    const settings = () => container.querySelector<HTMLButtonElement>('[aria-label="Settings"]')!
+    await act(async () => settings().click())
+    props.maxesLoading = false
+    await render()
+    db.execute.mockRejectedValueOnce(new Error('Disk full'))
+    await act(async () => button('✓').click())
+    await act(async () => settings().click())
+    expect(props.onOpenSettings).toHaveBeenCalledTimes(2)
   })
 
   it('shares the action guard between real controls and footer', async () => {

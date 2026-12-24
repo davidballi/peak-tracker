@@ -4,13 +4,18 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 
 ## Model Routing
 
-Choose the least expensive available model that can reliably handle the task. Examples, to revisit as pricing and access change:
+Use these roles for Forge until the routing plan is revisited. Keep provider bindings in configuration. Prefer the included subscription capacity and delegate only when the work warrants it.
 
-- Economy (Flash, Qwen Coder): exploration, fixtures, bounded changes.
-- Standard (Sonnet, Sol): React features, hooks, queries and integration tests.
-- Advanced (Opus, Astra, Gemini Pro): migrations, native bridge and cross-layer debugging.
-- After two failed attempts, reassess the cause and escalate if warranted. Keep context focused and respect the user's budget and delegation instructions.
-- Prefer deterministic tests. Before merging migrations or changes to persisted workout history, obtain independent review, preferably from another model family or a human.
+- **Lead — GPT-6.3 Astra via Codex subscription.** Own design, integration, verification and delivery. Keep focused work with the lead.
+- **Independent reviewer — Gemini 4 Carbon.** Review consequential changes across layers, including data integrity and user-facing workflows. Request evidence and reproduction steps, not a second implementation.
+- **Advanced open-weight worker — Kimi K3.1 Pro.** Use for difficult, self-contained design or implementation work when the exact Pro route is available. K3.1 is not a substitute for Pro.
+- **General-purpose worker — Amazon Ergo.** Assign bounded features, hooks, queries and integration tests with clear acceptance criteria.
+- **Economy worker — Qwen3 Coder Next.** Assign mechanical edits, fixtures and other deterministic tasks with fixed inputs.
+- **Exceptional escalation — Claude Opus 5.6 (future integration).** Not an automatic fallback. Use only on explicit user request; direct subscription access requires explicit selection for that session or task. Do not probe Bedrock access or enable automatic routing without approval.
+
+After two failed attempts, reassess the cause and choose a discriminating test before escalating. Respect the user's budget and data boundaries. If a required route is unavailable, report the gap rather than silently substituting another model or provider.
+
+Prefer deterministic tests. Before merging migrations or changes to persisted workout history, obtain independent review from a different model family or a human. Prefer Carbon when independent of the implementation. Resolve disagreements with evidence, not votes.
 
 ## Project Overview
 
@@ -24,11 +29,15 @@ The original PWA version is preserved as `index.pwa.html` for reference. Default
 npm install                    # Install dependencies
 npm run dev                    # Frontend only (no Tauri, port 1420)
 npm run tauri ios dev          # Run on iOS Simulator
-npm run tauri ios build        # Production iOS build
-node scripts/generate-icon.mjs # Regenerate app icon PNGs from SVG
+npm run tauri -- ios build --export-method app-store-connect  # App Store export
+npm run tauri -- ios build --export-method debugging          # Local device export
+npm test -- src/lib/calc.test.ts    # Focused Vitest run (replace with affected tests)
+npm run build                       # TypeScript + production assets
+cargo test --locked --manifest-path src-tauri/Cargo.toml  # Host Rust targets
+node scripts/generate-icon.mjs      # iOS and Tauri PNGs from forge-icon.jpg, not macOS icon.icns
 ```
 
-Requires: Node.js, Rust (via rustup), Xcode 15+. If cargo is not in PATH: `PATH="$HOME/.cargo/bin:$PATH"`.
+Requires: Node.js 22.13+ with `node:sqlite`, Rust (via rustup), Xcode 15+. If cargo is not in PATH: `PATH="$HOME/.cargo/bin:$PATH"`.
 
 ## Architecture
 
@@ -74,7 +83,7 @@ font-mono: SF Mono, Menlo, Consolas, monospace
 ## Critical Patterns
 
 ### SQLite Connection Pool Gotcha
-**tauri-plugin-sql uses a connection pool.** `BEGIN TRANSACTION` / `COMMIT` is broken because each `db.execute()` can land on a different pool connection. Use `withWriteLock()` from `src/lib/db.ts` for any multi-statement write operation. See tauri-apps/tauri-plugin-sql#886.
+**tauri-plugin-sql uses a connection pool.** Separate `BEGIN` / `COMMIT` calls can land on different connections. Use `withTransaction()` from `src/lib/db.ts` for atomic multi-statement changes and only the supplied database handle inside it. Use `withWriteLock()` for standalone writes. Neither API may be nested; a lock alone cannot roll back changes.
 
 ### React StrictMode
 StrictMode double-fires effects. Use a `useRef` flag for init effects that must run exactly once:
@@ -134,6 +143,7 @@ Match `MAIN_LIFTS` shortcuts to exercises by `exercise_key` first, falling back 
 ### Domain Integrity
 - All IDs must be uuid v4 via `uuid` package — never auto-increment
 - Training maxes are append-only — never UPDATE or DELETE from `training_maxes`
+- Preserve workout and set IDs, timestamps, cycles and historical exercise links across program edits and migrations. Never overwrite a real session to resolve a collision.
 - Weight calculations must go through `roundToNearest5()` from `lib/calc.ts`
 - Wave set generation must use `getWaveSets()` — don't manually compute percentages
 

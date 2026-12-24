@@ -67,6 +67,7 @@ fn originals() -> Vec<Migration> {
             "017_protect_workout_cycles.sql"
         ),
         migration!(18, "workout_layout", "018_workout_layout.sql"),
+        migration!(19, "empty_set_drafts", "019_empty_set_drafts.sql"),
     ]
 }
 

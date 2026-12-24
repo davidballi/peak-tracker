@@ -3,7 +3,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest'
 // Minimal hook host for exercising async DB orchestration without a DOM dependency.
 const host = vi.hoisted(() => ({ values: [] as unknown[], cleanups: [] as (() => void)[] }))
 const db = vi.hoisted(() => ({ select: vi.fn(), execute: vi.fn() }))
-vi.mock('../lib/db', () => ({ getDb: async () => db }))
+vi.mock('../lib/db', () => ({
+  getDb: async () => db,
+  withWriteLock: (fn: () => Promise<unknown>) => fn(),
+}))
 vi.mock('react', () => ({
   useState: (initial: unknown) => {
     const index = host.values.push(initial) - 1
@@ -20,6 +23,11 @@ vi.mock('react', () => ({
 }))
 
 import { useHistory } from './useHistory'
+import { flushWorkoutWrites } from './useWorkoutLog'
+
+vi.mock('./useWorkoutLog', () => ({
+  flushWorkoutWrites: vi.fn(async () => {}),
+}))
 
 function deferred<T>() {
   let resolve!: (value: T) => void
@@ -35,6 +43,65 @@ beforeEach(() => {
 })
 
 describe('history query orchestration', () => {
+  it('uses key-first 531 main lifts, day-labelled options, and deterministic chronology', async () => {
+    db.select.mockImplementation(async (sql: string) => {
+      if (sql.includes('FROM exercises e')) {
+        return [
+          { id: 'squat', name: 'Low Bar Squat', exerciseKey: '531_squat', lastLogged: '2026-01-01', dayIndex: 0, dayName: 'Squat Day' },
+          { id: 'name', name: 'Back Squat', exerciseKey: 'custom', lastLogged: '2026-05-01', dayIndex: 2, dayName: 'Other Day' },
+          { id: 'same-a', name: 'Hanging Leg Raise', exerciseKey: '531_ab1', lastLogged: '', dayIndex: 0, dayName: 'Squat Day' },
+          { id: 'same-b', name: 'Hanging Leg Raise', exerciseKey: '531_leg_raise', lastLogged: '', dayIndex: 2, dayName: 'Deadlift Day' },
+        ]
+      }
+      return []
+    })
+    const history = useHistory('program')
+    await history.loadAllLiftsOverlay()
+    expect(db.select.mock.calls.find(([sql]) => sql.includes('sl.weight, sl.reps'))?.[1][0]).toBe('squat')
+    expect(host.values[5]).toEqual([
+      expect.objectContaining({ liftId: 'squat', data: [] }),
+    ])
+    expect(host.values[4]).toBeNull()
+  })
+
+  it('orders all history queries by timestamp with stable block/week/cycle tie-breakers', async () => {
+    db.select.mockResolvedValue([])
+    await useHistory('program').loadExerciseHistory('exercise')
+    await useHistory('program').loadAllLiftsOverlay()
+    const queries = db.select.mock.calls.map(([sql]) => sql)
+    for (const sql of queries.filter(sql => sql.includes('FROM set_logs'))) {
+      if (sql.includes('MIN(wl.started_at)')) {
+        expect(sql).toMatch(/MIN\(wl\.started_at\), wl\.block_num, wl\.week_index, wl\.cycle/)
+      } else {
+        expect(sql).toMatch(/ORDER BY wl\.started_at(?: DESC)?, wl\.block_num(?: DESC)?, wl\.week_index(?: DESC)?, wl\.cycle(?: DESC)?/)
+      }
+    }
+  })
+
+  it('flushes queued workout writes before reading history and before deleting a set', async () => {
+    db.select.mockResolvedValue([])
+    const history = useHistory('program')
+    await history.loadExerciseHistory('exercise')
+    expect(flushWorkoutWrites).toHaveBeenCalled()
+
+    await history.deleteSetLog('set')
+    expect(vi.mocked(flushWorkoutWrites).mock.calls.length).toBeGreaterThanOrEqual(3)
+    expect(db.execute).toHaveBeenCalledWith('DELETE FROM set_logs WHERE id = ?', ['set'])
+  })
+
+  it('clears loading when reading fails and retries the selected exercise', async () => {
+    db.select.mockRejectedValue(new Error('history unavailable'))
+    const history = useHistory('program')
+    await history.loadExerciseHistory('exercise')
+    expect(host.values[6]).toBe(false)
+    expect(host.values[7]).toBe('history unavailable')
+
+    db.select.mockResolvedValue([])
+    await history.loadExerciseHistory('exercise')
+    expect(host.values[6]).toBe(false)
+    expect(host.values[7]).toBeNull()
+    expect(host.values[0]).toBe('exercise')
+  })
   it('does not publish partial charts if a later query fails', async () => {
     db.select
       .mockResolvedValueOnce([{ block_num: 1, week_index: 0, cycle: 0, weight: 100, reps: 5 }])

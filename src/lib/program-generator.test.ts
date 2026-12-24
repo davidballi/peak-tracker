@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { generateProgram, type Goal } from './program-generator'
+import { generateProgram, starterTrainingMax, type Goal } from './program-generator'
 
 describe('generateProgram', () => {
   describe('program names', () => {
@@ -32,13 +32,25 @@ describe('generateProgram', () => {
   })
 
   describe('strength goal', () => {
-    it('has wave exercises with baseMax = defaultWeight * 2', () => {
+    it('uses a safe starter TM instead of doubling the working weight', () => {
       const prog = generateProgram('strength', 3)
       const waveExercises = prog.days.flatMap((d) => d.exercises).filter((e) => e.isWave)
       expect(waveExercises.length).toBeGreaterThan(0)
       for (const ex of waveExercises) {
-        expect(ex.baseMax).toBeGreaterThan(0)
+        expect(ex.baseMax).toBe(starterTrainingMax(ex.defaultWeight))
+        expect(ex.baseMax).toBeLessThan(ex.defaultWeight * 2)
       }
+      expect(starterTrainingMax(185)).toBe(230)
+      expect(starterTrainingMax(315)).toBe(395)
+      expect(starterTrainingMax(225)).toBe(280)
+      expect(starterTrainingMax(135)).toBe(170)
+      expect(starterTrainingMax(100)).toBe(125)
+    })
+
+    it('caps starter TMs at the supported max weight', () => {
+      expect(starterTrainingMax(2000)).toBe(2000)
+      expect(starterTrainingMax(0)).toBe(0)
+      expect(starterTrainingMax(Number.NaN)).toBe(0)
     })
 
     it('wave compounds have sets=4, reps=5', () => {

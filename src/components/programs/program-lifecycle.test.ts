@@ -24,6 +24,7 @@ const db = {
 }
 vi.mock('../../lib/db', () => ({
   getDb: async () => db,
+  withWriteLock: async (fn: () => Promise<unknown>) => fn(),
   withTransaction: async (fn: (connection: typeof db) => Promise<unknown>) => {
     sqlite.exec('BEGIN')
     try {
@@ -199,6 +200,40 @@ it.each([[10, 'c', 2], [-1, 'a', 0]])('repairs stored workout index %s on load',
   expect(rows('SELECT current_day FROM programs')).toEqual([{ current_day: index }])
 })
 
+it('bounds oversized saved workouts without overwriting the prescription', async () => {
+  sqlite.exec('UPDATE exercises SET sets = 30000')
+  function Workout() {
+    return useProgram('p').program?.days[0].exercises[0].sets ?? null
+  }
+  await act(async () => root.render(createElement(Workout)))
+  expect(host.textContent).toBe('50')
+  expect(rows('SELECT sets FROM exercises')).toEqual([{ sets: 30000 }])
+})
+
+it.each(['p', 'missing'])('ignores a late result from program %s after switching', async (id) => {
+  sqlite.exec(`INSERT INTO programs (id, name) VALUES ('new', 'Next')`)
+  let resume!: () => void
+  const paused = new Promise<void>(resolve => { resume = resolve })
+  const select = db.select
+  const spy = vi.spyOn(db, 'select').mockImplementationOnce(async (...args) => {
+    await paused
+    return select(...args)
+  })
+  function View({ programId }: { programId: string }) {
+    const { program, error } = useProgram(programId)
+    return error ?? program?.name ?? 'Loading'
+  }
+  try {
+    await act(async () => root.render(createElement(View, { programId: id })))
+    await act(async () => root.render(createElement(View, { programId: 'new' })))
+    expect(host.textContent).toBe('Next')
+    await act(async () => resume())
+    expect(host.textContent).toBe('Next')
+  } finally {
+    spy.mockRestore()
+  }
+})
+
 it('surfaces a missing program instead of loading forever', async () => {
   function MissingProgram() {
     const { loading, error } = useProgram('missing')
@@ -270,6 +305,7 @@ it('keeps metric wave edits through a failed wizard save and loads a usable work
   await click('Add Exercise', host.querySelector('[role="dialog"]')!)
   expect(host.textContent).toContain('TM: 60.5 kg')
   await click('Continue')
+  await click('Use these maxes')
   sqlite.exec(`CREATE TRIGGER fail_wave BEFORE INSERT ON wave_configs BEGIN SELECT RAISE(ABORT, 'Configuration failed'); END`)
   await click('Start Training')
   expect(host.querySelector('[role="alert"]')?.textContent).toContain('Configuration failed')

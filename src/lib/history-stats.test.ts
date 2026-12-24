@@ -178,6 +178,27 @@ describe('mergeLiftSeries', () => {
     expect(merged.map((m) => m.label)).toEqual(['B18 W1', 'B1 W1'])
   })
 
+  it('breaks equal-timestamp ties deterministically by block/week/cycle', () => {
+    const merged = mergeLiftSeries([
+      lift('bench', [
+        { ...point(2, 0, 300, '2026-06-01 10:00:00'), label: 'B2 W1' },
+        { ...point(18, 0, 100, '2026-06-01 10:00:00'), label: 'B18 W1' },
+        { ...point(1, 0, 200, '2026-06-01 10:00:00'), label: 'B1 W1' },
+      ]),
+    ], 'lb')
+    expect(merged.map((m) => m.label)).toEqual(['B1 W1', 'B2 W1', 'B18 W1'])
+  })
+
+  it('orders equal timestamps by cycle after block and week', () => {
+    const merged = mergeLiftSeries([
+      lift('bench', [
+        { ...point(2, 1, 300, '2026-06-01 10:00:00'), cycle: 1, label: 'B2 W2 (run 2)' },
+        { ...point(2, 1, 200, '2026-06-01 10:00:00'), cycle: 0, label: 'B2 W2' },
+      ]),
+    ], 'lb')
+    expect(merged.map((m) => m.label)).toEqual(['B2 W2', 'B2 W2 (run 2)'])
+  })
+
   it('keeps the earliest startedAt when lifts disagree on a label', () => {
     const merged = mergeLiftSeries([
       lift('bench', [point(1, 0, 100, '2026-02-01')]),

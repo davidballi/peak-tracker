@@ -40,6 +40,20 @@ afterEach(async () => {
 })
 
 describe('workout log React lifecycle', () => {
+  it('retains unsaved values when reset fails and discards them only after a confirmed reset succeeds', async () => {
+    await act(async () => root.render(h(Harness, { day: 'a' })))
+    db.execute.mockRejectedValueOnce(new Error('Disk full'))
+    await act(async () => latest.upsertSetLog('lift', 0, 'weight', '185'))
+    await act(async () => root.render(null))
+    const reset = vi.fn().mockRejectedValueOnce(new Error('Reset failed')).mockResolvedValue(undefined)
+    await expect(resetWorkoutSessionCache(reset)).rejects.toThrow('Reset failed')
+    await expect(flushWorkoutWrites()).rejects.toThrow('Disk full')
+    await resetWorkoutSessionCache(reset)
+    await flushWorkoutWrites()
+    expect(reset).toHaveBeenCalledTimes(2)
+    expect(db.execute.mock.calls.filter(([sql]) => sql.includes('INTO set_logs'))).toHaveLength(1)
+  })
+
   it('restores completed rows and clears the saved row in its own workout', async () => {
     db.select.mockImplementation(async (sql: string) => sql.includes('FROM workout_logs') ? [{ id: 'a' }] : [{
       id: 'saved-row', exercise_id: 'lift', set_index: 0, weight: 185, reps: 5, is_completed: 1,

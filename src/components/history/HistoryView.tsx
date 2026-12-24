@@ -1,25 +1,26 @@
 import { useEffect, useState, useMemo, useRef } from 'react'
 import { preferredHistoryExercise } from '../../lib/history-stats'
 import { getDb } from '../../lib/db'
-import { findMainLiftExerciseId, loadHistoryExercises, type HistoryExercise } from '../../lib/main-lifts'
+import { findMainLiftExerciseId, historyExerciseLabel, loadHistoryExercises, mainLiftForExercise, type HistoryExercise } from '../../lib/main-lifts'
 import { useHistory } from '../../hooks/useHistory'
 import { useBodyWeight } from '../../hooks/useBodyWeight'
 import { MAIN_LIFTS } from '../../lib/constants'
-import { ATHLETIC_ID, movement } from '../../lib/athletic'
+import { movement } from '../../lib/athletic'
 import { useAppStore } from '../../store/appStore'
 import { StatCards } from './StatCards'
 import { E1rmChart } from './E1rmChart'
 import { VolumeChart } from './VolumeChart'
 import { AllLiftsOverlay } from './AllLiftsOverlay'
 import { SetLogList } from './SetLogList'
-import { LineChart, Line, XAxis, YAxis, ResponsiveContainer } from 'recharts'
+import { BodyWeightChart } from './BodyWeightChart'
+import { ExerciseSelect } from '../ui/ExerciseSelect'
 
 interface HistoryViewProps {
   programId: string
   sourceTemplateId?: string | null
 }
 
-export function HistoryView({ programId, sourceTemplateId }: HistoryViewProps) {
+export function HistoryView({ programId }: HistoryViewProps) {
   const [exercises, setExercises] = useState<HistoryExercise[]>([])
   const [showOverlay, setShowOverlay] = useState(false)
   const [showBodyWeight, setShowBodyWeight] = useState(false)
@@ -45,13 +46,15 @@ export function HistoryView({ programId, sourceTemplateId }: HistoryViewProps) {
     deleteSetLog,
   } = useHistory(programId)
   const selected = exercises.find(e => e.id === selectedExerciseId)
-  const mode = sourceTemplateId === ATHLETIC_ID && selected ? movement(selected.exerciseKey) : undefined
+  // Movement modality is intrinsic to the exercise, not to the program.
+  const mode = selected ? movement(selected.exerciseKey) : undefined
 
   // Load exercise list
   useEffect(() => {
     selection.current = null
     setExercises([])
     setShowOverlay(false)
+    setShowBodyWeight(false)
   }, [programId])
 
   useEffect(() => {
@@ -77,20 +80,16 @@ export function HistoryView({ programId, sourceTemplateId }: HistoryViewProps) {
     return () => { cancelled = true }
   }, [programId, loadExerciseHistory, dataVersion, retry])
 
-  // Get color for selected exercise
-  const selectedColor = useMemo(() => {
-    if (!selectedExerciseId) return '#f5a623'
-    const ex = exercises.find((e) => e.id === selectedExerciseId)
-    if (!ex) return '#f5a623'
-    const mainLift = MAIN_LIFTS.find((ml) => ex.exerciseKey === ml.id)
-      ?? MAIN_LIFTS.find((ml) => ml.name === ex.name)
-    return mainLift?.color ?? '#f5a623'
-  }, [selectedExerciseId, exercises])
+  const selectedColor = (selected && mainLiftForExercise(selected)?.color) ?? '#f5a623'
 
   const mainLiftExercises = useMemo(() => MAIN_LIFTS.map((lift) => ({
     ...lift,
     exerciseId: findMainLiftExerciseId(exercises, lift),
   })).filter((lift) => lift.exerciseId !== null), [exercises])
+
+  const exerciseLabels = useMemo(() => new Map(
+    exercises.map((exercise) => [exercise.id, historyExerciseLabel(exercise, exercises)]),
+  ), [exercises])
 
   return (
     <div className="px-4 py-4">
@@ -147,10 +146,9 @@ export function HistoryView({ programId, sourceTemplateId }: HistoryViewProps) {
       )}
 
       {exercises.length > 0 && (
-        <select
+        <ExerciseSelect
           aria-label="History exercise"
-          value={selectedExerciseId ?? ''}
-          className="w-full min-h-[44px] text-[16px] bg-input text-bright border border-border rounded-md mb-3 px-2"
+          value={showBodyWeight || showOverlay ? '' : (selectedExerciseId ?? '')}
           onChange={(event) => {
             selection.current = event.target.value
             setShowBodyWeight(false)
@@ -159,8 +157,10 @@ export function HistoryView({ programId, sourceTemplateId }: HistoryViewProps) {
           }}
         >
           <option value="" disabled>Select an exercise</option>
-          {exercises.map((exercise) => <option key={exercise.id} value={exercise.id}>{exercise.name}</option>)}
-        </select>
+          {exercises.map((exercise) => (
+            <option key={exercise.id} value={exercise.id}>{exerciseLabels.get(exercise.id)}</option>
+          ))}
+        </ExerciseSelect>
       )}
       {(showBodyWeight ? bwLoading : showOverlay ? overlayLoading : loading || listLoading) && <div className="text-center py-8 text-muted text-xs">Loading...</div>}
       {(showBodyWeight ? bwError : showOverlay ? overlayError : error || listError) && (
@@ -204,14 +204,7 @@ export function HistoryView({ programId, sourceTemplateId }: HistoryViewProps) {
           )}
           {bwChartData.length > 0 && (
             <div className="bg-card border border-border rounded-lg p-3 mb-4">
-              <ResponsiveContainer width="100%" height={200}>
-                <LineChart data={bwChartData}>
-                  <XAxis dataKey="label" tick={{ fontSize: 10, fill: '#8b949e' }} />
-                  <YAxis domain={['dataMin - 5', 'dataMax + 5']} tick={{ fontSize: 10, fill: '#8b949e' }} />
-                  <Line type="monotone" dataKey="weight" stroke="#f5a623" dot={false} strokeWidth={2} />
-                  <Line type="monotone" dataKey="rollingAvg" stroke="#636e72" dot={false} strokeWidth={1} strokeDasharray="4 4" />
-                </LineChart>
-              </ResponsiveContainer>
+              <BodyWeightChart data={bwChartData} unit={bwUnit} />
             </div>
           )}
           {bwChartData.length === 0 && !bwStats && (

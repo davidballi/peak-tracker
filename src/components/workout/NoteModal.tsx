@@ -1,5 +1,6 @@
 import { useState, useEffect, useCallback, useRef } from 'react'
 import { motion } from 'framer-motion'
+import { ModalSheet } from '../ui/ModalSheet'
 import { createLatestRequest } from '../../lib/history-stats'
 import type { NoteEntry } from '../../hooks/useNotes'
 
@@ -75,20 +76,9 @@ export function NoteModal({
   const blocked = saving
 
   return (
-    <motion.div
-      className="fixed inset-0 bg-black/70 z-[200] flex items-end justify-center"
-      onClick={(e) => { if (e.target === e.currentTarget && !blocked) onClose() }}
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.2 }}
-    >
+    <ModalSheet title={title} busy={blocked} onClose={onClose}>
       <motion.div
-        role="dialog"
-        aria-modal="true"
-        aria-label={title}
-        aria-busy={saving || undefined}
-        className="w-full max-w-[500px] bg-card border-t-2 border-accent rounded-t-2xl p-4 pb-6 shadow-modal"
+        className="w-full max-w-[500px] max-h-full overflow-y-auto break-words bg-card border-t-2 border-accent rounded-t-2xl p-4 pb-[calc(24px+env(safe-area-inset-bottom))] shadow-modal"
         initial={{ y: '100%' }}
         animate={{ y: 0 }}
         exit={{ y: '100%' }}
@@ -100,6 +90,7 @@ export function NoteModal({
             <div className="text-[17px] text-dim mt-0.5">{subtitle}</div>
           </div>
           <button
+            aria-label="Close notes"
             onClick={onClose}
             disabled={blocked}
             className="bg-transparent border-none text-dim text-xl cursor-pointer min-w-[44px] min-h-[44px] flex items-center justify-center"
@@ -117,7 +108,9 @@ export function NoteModal({
               ? "How'd the session go? Energy, sleep, anything to remember..."
               : 'Notes for this exercise — form cues, repeat weight, etc.'
           }
-          autoFocus
+          data-initial-focus
+          aria-label={title}
+          disabled={blocked}
           className="w-full min-h-[100px] bg-bg border border-border-elevated rounded-lg text-bright p-3 text-[18px] resize-y leading-relaxed focus:border-accent outline-none"
         />
 
@@ -168,6 +161,6 @@ export function NoteModal({
           </button>
         </div>
       </motion.div>
-    </motion.div>
+    </ModalSheet>
   )
 }

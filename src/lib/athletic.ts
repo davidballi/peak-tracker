@@ -1,5 +1,6 @@
 import type { ExerciseWithWave } from '../types/program'
 import { roundToNearest5 } from './calc'
+import { libraryKey } from './exercise-library'
 import type { SetLogState } from './workout-session'
 
 export const ATHLETIC_ID = '531-athletic-v1'
@@ -17,11 +18,41 @@ const alternatives = [
 const jumps = ['box_jump', 'broad_jump']
 const optional = [...jumps, 'cable_fly', 'push_up']
 
-export function movement(key: string) {
+// Movement identity is based on the exercise key, not the program. The same
+// movement can appear in Wave Periodization, WorkoutBuilder output, Classic
+// 5/3/1, and Athletic, and should retain its modality in every one of them.
+const bodyweightKeys = new Set([
+  'dips', 'pull_up', 'chin_up', 'push_up', 'pistol', 'step_up',
+  'plyo_pushup', 'hang_leg_raise', 'ab_wheel',
+  '531_chinup', '531_ab1', '531_ab2', '531_leg_raise',
+])
+const repsOnlyKeys = new Set([
+  ...jumps, 'band_walk', 'band_pull',
+  'plank', 'side_plank_abd', 'copenhagen', 'spanish_squat_iso',
+  'side_lying_abd', 'dorsi',
+])
+const eachSideKeys = new Set([
+  'pistol', 'step_up', 'band_walk', 'landmine_rotation', 'db_row', '531_db_row', 'db_snatch',
+])
+
+// Only movements that are actually loaded on a barbell should display
+// bar-plus-plate math. Keep this explicit: dumbbells, cables, machines, and
+// bodyweight movements may exceed `barWeight` without a barbell being used.
+const barbellKeys = new Set([
+  'squat', 'front_squat', 'bench', 'deadlift', 'ohp', 'barbell_row',
+  'push_press', 'hang_clean', 'rdl', 'bb_curl', 'trap_jump',
+  '531_squat', '531_bench', '531_deadlift', '531_ohp',
+  '531_squat_bbb', '531_bench_bbb', '531_dl_bbb', '531_ohp_bbb',
+  '531_good_morning',
+])
+
+export function movement(exerciseKey: string) {
+  const key = libraryKey(exerciseKey)
   return {
-    bodyweight: ['dips', 'pull_up', 'push_up', 'pistol', 'step_up'].includes(key),
-    repsOnly: [...jumps, 'band_walk', 'band_pull'].includes(key),
-    eachSide: ['pistol', 'step_up', 'band_walk', 'landmine_rotation', 'db_row'].includes(key),
+    bodyweight: bodyweightKeys.has(key),
+    repsOnly: repsOnlyKeys.has(key),
+    eachSide: eachSideKeys.has(key),
+    barbell: barbellKeys.has(key),
   }
 }
 

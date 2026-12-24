@@ -1,5 +1,6 @@
-import { useEffect, useState, useCallback } from 'react'
-import { getDb, withTransaction } from '../lib/db'
+import { useEffect, useState, useCallback, useRef } from 'react'
+import { getDb, withTransaction, withWriteLock } from '../lib/db'
+import { MAX_SETS } from '../lib/exercise-limits'
 import type { DayWithExercises, ExerciseWithWave, WaveConfig, WaveWarmup, WaveWeek, WaveWeekSet } from '../types/program'
 
 interface ProgramData {
@@ -85,6 +86,7 @@ export function useProgram(programId: string) {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
 
+  const generation = useRef(0)
   const readProgram = useCallback(async () => {
     const db = await getDb()
 
@@ -126,7 +128,9 @@ export function useProgram(programId: string) {
           exerciseKey: ex.exercise_key,
           name: ex.name,
           category: ex.category as ExerciseWithWave['category'],
-          sets: ex.sets,
+          // Older editors could save arbitrarily large counts. Bound rendering
+          // without rewriting saved prescriptions or changing wave sentinels.
+          sets: Math.min(MAX_SETS, Math.max(ex.is_wave ? 0 : 1, Math.trunc(ex.sets))),
           reps: ex.reps,
           defaultWeight: ex.default_weight,
           note: ex.note,
@@ -205,7 +209,7 @@ export function useProgram(programId: string) {
       })
     }
 
-    setProgram({
+    return {
       id: p.id,
       name: p.name,
       blockNum: p.block_num,
@@ -214,37 +218,48 @@ export function useProgram(programId: string) {
       cycle: p.cycle,
       sourceTemplateId: p.source_template_id,
       days,
-    })
+    }
   }, [programId])
 
   const load = useCallback(async () => {
+    const request = ++generation.current
     try {
-      await readProgram()
+      // The graph spans multiple reads and can also repair current_day.
+      // Keep local edits from landing partway through a refresh.
+      const next = await withWriteLock(readProgram)
+      if (request !== generation.current) return
+      setProgram(next)
       setError(null)
     } catch (cause) {
+      if (request !== generation.current) return
       setError(cause instanceof Error ? cause.message : String(cause))
       throw cause
     } finally {
-      setLoading(false)
+      if (request === generation.current) setLoading(false)
     }
   }, [readProgram])
 
   useEffect(() => {
     // Initial failures render in the app; explicit reloads also reject to the caller.
     void load().catch(() => {})
+    return () => { generation.current++ }
   }, [load])
 
   const dayCount = program?.days.length ?? 0
   const setCurrentDay = useCallback(async (dayIndex: number) => {
     const currentDay = clampDayIndex(dayIndex, dayCount)
-    const db = await getDb()
-    await db.execute(`UPDATE programs SET current_day = ? WHERE id = ?`, [currentDay, programId])
+    await withWriteLock(async () => {
+      const db = await getDb()
+      await db.execute(`UPDATE programs SET current_day = ? WHERE id = ?`, [currentDay, programId])
+    })
     setProgram((prev) => prev ? { ...prev, currentDay } : prev)
   }, [programId, dayCount])
 
   const setCurrentWeek = useCallback(async (weekIndex: number) => {
-    const db = await getDb()
-    await db.execute(`UPDATE programs SET current_week = ? WHERE id = ?`, [weekIndex, programId])
+    await withWriteLock(async () => {
+      const db = await getDb()
+      await db.execute(`UPDATE programs SET current_week = ? WHERE id = ?`, [weekIndex, programId])
+    })
     setProgram((prev) => prev ? { ...prev, currentWeek: weekIndex } : prev)
   }, [programId])
 
@@ -265,8 +280,10 @@ export function useProgram(programId: string) {
   }, [load])
 
   const setDefaultWeight = useCallback(async (exerciseId: string, weight: number) => {
-    const db = await getDb()
-    await db.execute(`UPDATE exercises SET default_weight = ? WHERE id = ?`, [weight, exerciseId])
+    await withWriteLock(async () => {
+      const db = await getDb()
+      await db.execute(`UPDATE exercises SET default_weight = ? WHERE id = ?`, [weight, exerciseId])
+    })
     setProgram((prev) =>
       prev
         ? {

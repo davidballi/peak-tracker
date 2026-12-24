@@ -1,3 +1,5 @@
+import { useRef, useState } from 'react'
+import { flushWorkoutWrites } from '../../hooks/useWorkoutLog'
 import { useAppStore, type AppView } from '../../store/appStore'
 
 const NAV_ITEMS: Array<{ view: AppView; label: string }> = [
@@ -27,6 +29,22 @@ function NavIcon({ view }: { view: AppView; active: boolean }) {
 
 export function BottomNav() {
   const { currentView, setCurrentView } = useAppStore()
+  const switching = useRef(false)
+  const [saveFailed, setSaveFailed] = useState(false)
+
+  async function navigate(view: AppView) {
+    if (switching.current || currentView === view) return
+    switching.current = true
+    try {
+      if (currentView === 'workout') await flushWorkoutWrites()
+      setSaveFailed(false)
+      setCurrentView(view)
+    } catch {
+      setSaveFailed(true)
+    } finally {
+      switching.current = false
+    }
+  }
 
   return (
     <div
@@ -37,13 +55,19 @@ export function BottomNav() {
         backdropFilter: 'blur(20px)',
       }}
     >
+      {saveFailed && (
+        <button role="alert" className="w-full min-h-[44px] bg-card text-danger text-base" onClick={() => setSaveFailed(false)}>
+          Couldn't save. Retry in Workout before switching tabs. Dismiss
+        </button>
+      )}
       <div className="flex h-[56px]">
         {NAV_ITEMS.map((item) => {
           const active = currentView === item.view
           return (
             <button
               key={item.view}
-              onClick={() => setCurrentView(item.view)}
+              aria-current={active ? 'page' : undefined}
+              onClick={() => void navigate(item.view)}
               className={`flex-1 flex flex-col items-center justify-center gap-0.5 min-w-[44px] min-h-[44px] border-none cursor-pointer transition-all active:scale-95 relative ${
                 active ? 'text-accent' : 'text-muted'
               }`}

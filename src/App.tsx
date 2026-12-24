@@ -12,7 +12,8 @@ import { WorkoutView } from './components/workout/WorkoutView'
 import { SettingsPage } from './components/settings/SettingsPage'
 import { loadSettings, useSettings } from './hooks/useSettings'
 import { useSettingsStore } from './store/settingsStore'
-import { flushWorkoutWrites, resetWorkoutSessionCache } from './hooks/useWorkoutLog'
+import { resetWorkoutSessionCache } from './hooks/useWorkoutLog'
+import { RestTimer } from './components/workout/RestTimer'
 import { resetAllData } from './lib/reset'
 import { HistoryView } from './components/history/HistoryView'
 import { ProgramBuilder } from './components/programs/ProgramBuilder'
@@ -37,6 +38,7 @@ export default function App() {
   const [showBuilder, setShowBuilder] = useState(false)
 
   const initRan = useRef(false)
+  const [attempt, setAttempt] = useState(0)
   useEffect(() => {
     if (initRan.current) return
     initRan.current = true
@@ -66,13 +68,18 @@ export default function App() {
       }
     }
     init()
-  }, [setDbReady, setActiveProgramId])
+  }, [setDbReady, setActiveProgramId, attempt])
 
   if (error) {
     return (
-      <div style={{ position: 'fixed', inset: 0, background: '#0d1117', color: '#e94560', padding: '60px 20px 20px', fontFamily: 'monospace', fontSize: '13px', whiteSpace: 'pre-wrap', overflow: 'auto' }}>
-        <div style={{ color: '#f5a623', fontWeight: 'bold', fontSize: '16px', marginBottom: '16px' }}>INIT FAILED</div>
-        <div>{error}</div>
+      <div role="alert" className="px-4 pt-[calc(24px+env(safe-area-inset-top))] text-danger break-words">
+        <p>{error}</p>
+        <button className="min-h-[44px] text-accent active:text-bright" onClick={() => {
+          initRan.current = false
+          setError(null)
+          setLoading(true)
+          setAttempt(previous => previous + 1)
+        }}>Retry</button>
       </div>
     )
   }
@@ -122,7 +129,7 @@ function LandingPage({ templates, onBuildNew }: LandingPageProps) {
   }
 
   return (
-    <div className="flex items-center justify-center min-h-screen bg-bg text-text pt-[env(safe-area-inset-top)]">
+    <div className="flex items-center justify-center min-h-screen bg-bg text-text pt-[env(safe-area-inset-top)] pb-[calc(20px+env(safe-area-inset-bottom))]">
       <div className="max-w-md w-full px-6">
         <div className="text-center mb-10">
           <h1 className="text-2xl font-bold">
@@ -134,6 +141,7 @@ function LandingPage({ templates, onBuildNew }: LandingPageProps) {
         {/* Build Your Program card */}
         <button
           onClick={onBuildNew}
+          disabled={forking}
           className="w-full text-left p-5 bg-card border-2 border-accent rounded-lg shadow-card hover:bg-accent/[0.08] active:bg-accent/[0.08] transition-colors mb-6"
         >
           <div className="flex items-center gap-4">
@@ -257,9 +265,7 @@ function MainApp({ programId }: { programId: string }) {
 
   async function handleReset() {
     // Settings replaces the workout rather than covering a live session.
-    await flushWorkoutWrites()
-    await resetWorkoutSessionCache()
-    await resetAllData()
+    await resetWorkoutSessionCache(resetAllData)
     useSettingsStore.getState().setRaw({})
     document.documentElement.classList.remove('oled')
     useAppStore.setState({ currentView: 'workout', activeProgramId: null })
@@ -361,6 +367,7 @@ function MainApp({ programId }: { programId: string }) {
         </div>
       </div>
       {!showSettings && <BottomNav />}
+      <RestTimer durationSeconds={settings.restTimerSeconds} visible={!showSettings && currentView === 'workout' && program.days.length > 0} />
       <AnimatePresence>
         {showSettings && (
           <SettingsPage onClose={() => setShowSettings(false)} programId={programId} onReset={handleReset} />

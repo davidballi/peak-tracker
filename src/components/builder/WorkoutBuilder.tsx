@@ -6,6 +6,8 @@ import { GoalStep } from './GoalStep'
 import { ScheduleStep } from './ScheduleStep'
 import { ReviewStep } from './ReviewStep'
 import { ConfirmStep } from './ConfirmStep'
+import { ConfirmModal } from '../ui/ConfirmModal'
+import { displayWeight, useWeightUnit } from '../../lib/units'
 
 interface WorkoutBuilderProps {
   onComplete: (programId: string) => void
@@ -17,11 +19,12 @@ const TOTAL_STEPS = 4
 export function WorkoutBuilder({ onComplete, onCancel }: WorkoutBuilderProps) {
   const [step, setStep] = useState(1)
   const [goal, setGoal] = useState<Goal | null>(null)
-  const [_dayCount, setDayCount] = useState<number | null>(null)
   const [program, setProgram] = useState<GeneratedProgram | null>(null)
   const [programName, setProgramName] = useState('')
   const [saving, setSaving] = useState(false)
   const [saveError, setSaveError] = useState<string | null>(null)
+  const [reviewingMaxes, setReviewingMaxes] = useState(false)
+  const unit = useWeightUnit()
 
   function handleGoalSelect(g: Goal) {
     setGoal(g)
@@ -29,7 +32,6 @@ export function WorkoutBuilder({ onComplete, onCancel }: WorkoutBuilderProps) {
   }
 
   function handleScheduleSelect(n: number) {
-    setDayCount(n)
     const result = generateProgram(goal!, n)
     setProgram(result)
     setProgramName(result.name)
@@ -37,7 +39,11 @@ export function WorkoutBuilder({ onComplete, onCancel }: WorkoutBuilderProps) {
   }
 
   function handleReviewConfirm() {
-    setStep(4)
+    if (!program) return
+    // Generated wave starters are estimates, never a promise about the
+    // lifter's strength. Require an explicit review before they are saved.
+    if (program.days.some(day => day.exercises.some(exercise => exercise.isWave))) setReviewingMaxes(true)
+    else setStep(4)
   }
 
   async function handleFinalConfirm() {
@@ -62,13 +68,34 @@ export function WorkoutBuilder({ onComplete, onCancel }: WorkoutBuilderProps) {
     }
   }
 
+  const maxReviewMessage = reviewingMaxes && program
+    ? program.days.flatMap((day, index) => day.exercises
+        .filter(exercise => exercise.isWave)
+        .map(exercise => `Day ${index + 1} ${exercise.name}: ${displayWeight(exercise.baseMax, unit)} ${unit}`))
+      .join(' · ')
+    : ''
+
   return (
     <div className="fixed inset-0 bg-bg z-[150] flex flex-col pt-[env(safe-area-inset-top)]">
+      {reviewingMaxes && (
+        <ConfirmModal
+          title="Review starting training maxes"
+          message={maxReviewMessage}
+          detail="These are starting estimates for wave percentages, not targets. Edit any training max in the review list first if needed, then confirm."
+          confirmLabel="Use these maxes"
+          onConfirm={() => {
+            setReviewingMaxes(false)
+            setStep(4)
+          }}
+          onCancel={() => setReviewingMaxes(false)}
+        />
+      )}
       {/* Top bar */}
       <div className="flex items-center px-4 py-3">
         {/* Back button */}
         <button
           onClick={handleBack}
+          aria-label="Back"
           disabled={saving}
           className="bg-transparent border-none text-muted cursor-pointer min-w-[44px] min-h-[44px] flex items-center justify-center hover:text-bright active:text-bright transition-colors"
         >

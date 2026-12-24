@@ -6,6 +6,7 @@
 - Xcode 15+ with iOS 14.0+ SDK
 - Rust toolchain via rustup
 - Node.js 22.13+ (with `node:sqlite` support) or Node.js 24+
+- An Apple Distribution certificate and App Store provisioning profile for release archives
 ---
 
 ## 1. Signing Setup (Apple Developer Portal)
@@ -36,6 +37,7 @@
 - Team: your team (G3DQP8CZ75)
 - If using Automatic signing, Xcode will manage the profile
 - If Manual: select the App Store provisioning profile
+- Keep Automatic signing enabled. Xcode can archive with Apple Development, then re-sign for distribution during the App Store Connect export.
 
 ---
 
@@ -77,6 +79,8 @@ Apple requires a privacy questionnaire in App Store Connect:
 
 ### Prepare Screenshots
 
+Forge is an iPhone-only app (`TARGETED_DEVICE_FAMILY = "1"`). App Store Connect does not require native iPad screenshots for this binary.
+
 Required sizes (at minimum):
 - **6.7" iPhone** (1290 x 2796): iPhone 15 Pro Max or 16 Pro Max
 - **6.5" iPhone** (1284 x 2778): iPhone 14 Plus / 15 Plus
@@ -90,7 +94,7 @@ Take screenshots of: Dashboard, Workout logging, History charts, Program builder
 Forge is a focused strength training tracker built for wave-loaded periodization programs.
 
 Features:
-• Wave Periodization & Wendler's 5/3/1 built-in templates
+• Wave Periodization, Wendler's 5/3/1, and 5/3/1 Athletic built-in templates
 • Automatic set calculations from your training maxes
 • e1RM tracking with progress charts
 • Strength goals with achievement tracking
@@ -109,25 +113,42 @@ Built for lifters who want a no-nonsense training log without accounts, subscrip
 
 ## 3. Build & Submit
 
-### Build the Archive
+### Local Development
+
+Run in the simulator with hot reload:
+
+```bash
+npm run tauri ios dev
+```
+
+To create a development-signed IPA for local installation, use the debugging export method:
+
+```bash
+npm run tauri -- ios build --export-method debugging --target aarch64
+```
+
+The CLI generates `ExportOptions.plist` from the build options. The checked-in copy is for local installs, not distribution.
+
+### App Store Archive & Export
 
 ```bash
 # Ensure dependencies are installed
 npm install
 
-# Build the iOS archive
-npm run tauri ios build
+# Build the frontend, compile the Rust backend, and archive/export for App Store Connect
+npm run tauri -- ios build --export-method app-store-connect --target aarch64
 ```
 
-This runs the Vite frontend build, then compiles the Rust backend and creates an Xcode archive.
+Use the IPA exported with `app-store-connect` for Apple Transporter. Do not upload a debugging export.
 
 ### Archive in Xcode
 
-If `tauri ios build` doesn't produce an archive directly:
+You can also archive and upload from Xcode:
 
 1. Open `src-tauri/gen/apple/forge.xcodeproj` in Xcode
-2. Select **Product** → **Archive**
-3. Wait for the archive to complete
+2. Confirm the `forge_iOS` target uses Automatic signing and the correct team
+3. Select **Product** → **Archive**
+4. Wait for the archive to complete
 
 ### Validate & Upload
 
@@ -176,7 +197,19 @@ Ensure your Apple ID is added in Xcode → Settings → Accounts and has the App
 Verify the profile is for `com.forge.app` and uses an Apple Distribution certificate (not Development).
 
 ### "Missing privacy manifest"
-The `PrivacyInfo.xcprivacy` file must be included in the Xcode target's sources. It's registered in `project.yml`.
+`PrivacyInfo.xcprivacy` lives in the `forge_iOS` source folder and is included once in the target's resources. Keep it in `forge_iOS/`; do not list it separately in `project.yml` (or add it again to the Xcode resource phase), which would create a duplicate resource.
 
 ### Build number conflicts
-Each upload must have a unique `CFBundleVersion`. Increment it (1, 2, 3...) for each new upload. `CFBundleShortVersionString` stays at `1.0.0` until you release a new version.
+Each upload must have a unique `CFBundleVersion`. The Tauri CLI derives it from `tauri.conf.json > version` by default (`1.0.0`). To use sequential upload build numbers, set `bundle.iOS.bundleVersion` in `src-tauri/tauri.conf.json`:
+
+```json
+{
+  "bundle": {
+    "iOS": {
+      "bundleVersion": "2"
+    }
+  }
+}
+```
+
+For direct Xcode archives, keep `CFBundleVersion` in `forge_iOS/Info.plist` and `CFBundleVersion` in `project.yml` in sync with that build number. `CFBundleShortVersionString` stays at `1.0.0` until you release a new marketing version; when it changes, update the Tauri version, `project.yml`, and `Info.plist` together.

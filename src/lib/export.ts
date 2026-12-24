@@ -2,6 +2,7 @@ import { invoke, isTauri } from '@tauri-apps/api/core'
 import type Database from '@tauri-apps/plugin-sql'
 import { getDb, withTransaction } from './db'
 import { estimatedOneRepMax } from './calc'
+import { deriveGoalAchievements } from './goal-progress'
 
 interface CsvRow {
   started_at: string
@@ -44,7 +45,7 @@ export async function buildCsvString(programId: string): Promise<string> {
        AND sl.is_completed = 1
        AND sl.weight IS NOT NULL
        AND sl.reps IS NOT NULL
-     ORDER BY wl.started_at, d.day_index, e.exercise_index, sl.set_index`,
+     ORDER BY wl.started_at, wl.block_num, wl.week_index, wl.cycle, d.day_index, e.exercise_index, sl.set_index, sl.rowid`,
     [programId],
   )
 
@@ -172,7 +173,7 @@ async function readBackup(db: Database, programId: string) {
   )
 
   const workoutLogs = await db.select<WorkoutLogRow[]>(
-    'SELECT * FROM workout_logs WHERE program_id = ? ORDER BY started_at, rowid',
+    'SELECT * FROM workout_logs WHERE program_id = ? ORDER BY started_at, block_num, week_index, cycle, rowid',
     [programId],
   )
   const setLogs = await db.select<SetLogRow[]>(
@@ -243,7 +244,7 @@ async function readBackup(db: Database, programId: string) {
     workouts,
     trainingMaxes,
     notes,
-    goals,
+    goals: deriveGoalAchievements(goals, setLogs),
     settings,
   }
 }
@@ -260,7 +261,7 @@ export async function shareFile(
 ): Promise<void> {
   // WKWebView has no download manager and may lose transient activation
   // while reading the backup. Let UIKit present the file directly.
-  if (isTauri()) return invoke<void>('share_export', { content, filename })
+  if (isTauri() && await invoke<boolean>('share_export', { content, filename })) return
   const file = new File([content], filename, { type: mimeType })
   const data = { files: [file] }
   if (navigator.share && navigator.canShare?.(data)) {

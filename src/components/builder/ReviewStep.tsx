@@ -1,11 +1,45 @@
-import { useState, useRef } from 'react'
-import { AnimatePresence, Reorder } from 'framer-motion'
+import { useState, useRef, type KeyboardEvent as ReactKeyboardEvent, type ReactNode, type PointerEvent as ReactPointerEvent } from 'react'
+import { AnimatePresence, Reorder, useDragControls } from 'framer-motion'
 import type { GeneratedProgram } from '../../lib/program-generator'
 import { CATEGORY_CONFIG } from '../../lib/constants'
 import { useWeightUnit } from '../../lib/units'
 import { ExerciseEditor, type ExerciseFormData } from '../programs/ExerciseEditor'
 import type { ExerciseCategory } from '../../types/program'
 import { exerciseToFormData, formDataToExercise, exerciseSummary, tagExercises, type TaggedExercise } from './review-step-utils'
+import { dayTabLabel, validateDayLabels } from '../../lib/day-labels'
+
+function ReorderItem({ entry, onDragStart, onDragEnd, children }: {
+  entry: TaggedExercise
+  onDragStart: () => void
+  onDragEnd: () => void
+  children: (dragHandleProps: {
+    onPointerDown: (event: ReactPointerEvent) => void
+    onKeyDown: (event: ReactKeyboardEvent) => void
+  }) => ReactNode
+}) {
+  const controls = useDragControls()
+  return (
+    <Reorder.Item
+      value={entry}
+      dragListener={false}
+      dragControls={controls}
+      className="bg-card border border-border-elevated rounded-lg p-3 flex items-center gap-3 hover:border-accent transition-colors"
+      whileDrag={{ scale: 1.02, boxShadow: '0 8px 24px rgba(0,0,0,0.4)', zIndex: 50 }}
+      onDragStart={onDragStart}
+      onDragEnd={onDragEnd}
+    >
+      {children({
+        onPointerDown: (event) => controls.start(event),
+        onKeyDown: (event) => {
+          if (event.key === 'Enter' || event.key === ' ') {
+            event.preventDefault()
+            controls.start(event as unknown as ReactPointerEvent)
+          }
+        },
+      })}
+    </Reorder.Item>
+  )
+}
 
 interface ReviewStepProps {
   program: GeneratedProgram
@@ -21,6 +55,7 @@ export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
   const [pendingDeleteIndex, setPendingDeleteIndex] = useState<number | null>(null)
   const [editingDayInfo, setEditingDayInfo] = useState(false)
   const [dayEditValues, setDayEditValues] = useState({ name: '', subtitle: '', focus: '' })
+  const [dayError, setDayError] = useState<string | null>(null)
   const isDragging = useRef(false)
 
   const activeDay = program.days[activeDayIndex]
@@ -104,17 +139,26 @@ export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
       subtitle: activeDay.subtitle || '',
       focus: activeDay.focus || '',
     })
+    setDayError(null)
     setEditingDayInfo(true)
   }
 
   function handleSaveDayInfo() {
+    const name = dayEditValues.name.trim().slice(0, 100)
+    const subtitle = dayEditValues.subtitle.trim().slice(0, 100)
+    const validation = validateDayLabels(name, subtitle)
+    if (validation) {
+      setDayError(validation)
+      return
+    }
+    setDayError(null)
     const newDays = program.days.map((day, di) => {
       if (di !== activeDayIndex) return day
       return {
         ...day,
-        name: dayEditValues.name.trim() || day.name,
-        subtitle: dayEditValues.subtitle.trim(),
-        focus: dayEditValues.focus.trim(),
+        name,
+        subtitle,
+        focus: dayEditValues.focus.trim().slice(0, 200),
       }
     })
     onUpdate({ ...program, days: newDays })
@@ -139,7 +183,7 @@ export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
                 : 'bg-card text-muted border-border-elevated hover:border-accent active:border-accent'
             }`}
           >
-            {day.subtitle}
+            {dayTabLabel(day, i)}
           </button>
         ))}
       </div>
@@ -168,6 +212,7 @@ export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
             placeholder="Focus area"
             className="bg-bg border border-border-elevated rounded text-bright p-1.5 text-[16px] min-h-[44px] w-full outline-none focus:border-border-focus"
           />
+          {dayError && <div role="alert" className="text-danger text-[14px]">{dayError}</div>}
           <div className="flex gap-2">
             <button
               onClick={handleSaveDayInfo}
@@ -189,7 +234,10 @@ export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
           className="flex items-center gap-2 cursor-pointer group"
         >
           <div>
-            <div className="text-[16px] font-semibold text-bright">{activeDay.name}</div>
+            <div className="text-[16px] font-semibold text-bright">{dayTabLabel(activeDay, activeDayIndex)}</div>
+            {activeDay.name !== dayTabLabel(activeDay, activeDayIndex) && (
+              <div className="text-[13px] text-faint">{activeDay.name}</div>
+            )}
             {activeDay.focus && <div className="text-[14px] text-dim">{activeDay.focus}</div>}
           </div>
           <svg
@@ -221,17 +269,25 @@ export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
           const ex = entry.exercise
           const catConfig = CATEGORY_CONFIG[ex.category as ExerciseCategory]
           return (
-            <Reorder.Item
+            <ReorderItem
               key={entry.uid}
-              value={entry}
-              className="bg-card border border-border-elevated rounded-lg p-3 flex items-center gap-3 cursor-grab active:cursor-grabbing hover:border-accent transition-colors"
-              style={{ touchAction: 'none' }}
-              whileDrag={{ scale: 1.02, boxShadow: '0 8px 24px rgba(0,0,0,0.4)', zIndex: 50 }}
+              entry={entry}
               onDragStart={() => { isDragging.current = true }}
               onDragEnd={() => { setTimeout(() => { isDragging.current = false }, 100) }}
             >
-              {/* Drag handle icon */}
-              <div className="shrink-0 text-faint">
+              {(dragHandleProps) => (
+                <>
+              {/* Drag handle: only this surface starts a reorder, leaving the
+                  rest of the card free for native vertical scrolling. */}
+              <div
+                data-drag-handle
+                {...dragHandleProps}
+                aria-label={`Reorder ${ex.name}`}
+                role="button"
+                tabIndex={0}
+                style={{ touchAction: 'none' }}
+                className="shrink-0 text-faint min-w-[44px] min-h-[44px] -my-2 flex items-center justify-center cursor-grab active:cursor-grabbing"
+              >
                 <svg width="16" height="16" viewBox="0 0 24 24" fill="currentColor">
                   <circle cx="9" cy="6" r="1.5" />
                   <circle cx="15" cy="6" r="1.5" />
@@ -296,7 +352,9 @@ export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
                   </svg>
                 </button>
               )}
-            </Reorder.Item>
+                </>
+              )}
+            </ReorderItem>
           )
         })}
       </Reorder.Group>

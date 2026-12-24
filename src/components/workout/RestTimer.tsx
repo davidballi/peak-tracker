@@ -3,6 +3,7 @@ import { hapticMedium } from '../../lib/haptics'
 
 interface RestTimerProps {
   durationSeconds: number
+  visible: boolean
 }
 
 type TimerState = 'idle' | 'running' | 'done'
@@ -13,13 +14,14 @@ function formatTime(totalSeconds: number): string {
   return `${String(mins).padStart(2, '0')}:${String(secs).padStart(2, '0')}`
 }
 
-export function RestTimer({ durationSeconds }: RestTimerProps) {
+export function RestTimer({ durationSeconds, visible }: RestTimerProps) {
   const [state, setState] = useState<TimerState>('idle')
   const [remaining, setRemaining] = useState(durationSeconds)
 
   const startTimeRef = useRef(0)
   const durationRef = useRef(durationSeconds)
   const intervalRef = useRef<ReturnType<typeof setInterval> | null>(null)
+  const completionRef = useRef<ReturnType<typeof setTimeout>>()
 
   const stop = useCallback(() => {
     if (intervalRef.current) {
@@ -28,15 +30,13 @@ export function RestTimer({ durationSeconds }: RestTimerProps) {
     }
   }, [])
 
-  // Cleanup on unmount
-  useEffect(() => stop, [stop])
-
-  // Update duration ref when prop changes
-  useEffect(() => {
-    durationRef.current = durationSeconds
-  }, [durationSeconds])
+  useEffect(() => () => {
+    stop()
+    clearTimeout(completionRef.current)
+  }, [stop])
 
   const start = useCallback(() => {
+    durationRef.current = durationSeconds
     setState('running')
     setRemaining(durationRef.current)
     startTimeRef.current = Date.now()
@@ -50,12 +50,12 @@ export function RestTimer({ durationSeconds }: RestTimerProps) {
         stop()
         setState('done')
         hapticMedium()
-        setTimeout(() => {
+        completionRef.current = setTimeout(() => {
           setState('idle')
         }, 3000)
       }
     }, 250)
-  }, [stop])
+  }, [stop, durationSeconds])
 
   const cancel = useCallback(() => {
     stop()
@@ -63,8 +63,10 @@ export function RestTimer({ durationSeconds }: RestTimerProps) {
     setRemaining(durationRef.current)
   }, [stop])
 
-  const progress = durationSeconds > 0
-    ? (durationSeconds - remaining) / durationSeconds
+  if (!visible) return null
+
+  const progress = durationRef.current > 0
+    ? (durationRef.current - remaining) / durationRef.current
     : 0
 
   // SVG progress ring constants

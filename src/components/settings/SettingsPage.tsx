@@ -3,8 +3,10 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { useSettings } from '../../hooks/useSettings'
 import { useBodyWeight } from '../../hooks/useBodyWeight'
 import { ConfirmModal } from '../ui/ConfirmModal'
+import { ModalSheet } from '../ui/ModalSheet'
 import { displayWeight, storedWeight } from '../../lib/units'
 import { buildCsvString, buildJsonBackup, shareFile } from '../../lib/export'
+import { flushWorkoutWrites } from '../../hooks/useWorkoutLog'
 import type { SettingsKey, UnitSystem, Theme, TmRule } from '../../store/settingsStore'
 
 interface SettingsPageProps {
@@ -185,7 +187,8 @@ function errorMessage(error: unknown, action: string) {
   return detail ? `${action}: ${detail}` : `${action}. Please try again.`
 }
 
-const ALL_PLATES = [45, 35, 25, 10, 5, 2.5]
+const LB_PLATES = [45, 35, 25, 10, 5, 2.5]
+const KG_PLATES = [25, 20, 15, 10, 5, 2.5, 1.25]
 
 const TM_RULES = {
   e1rm: 'Use the best completed Week 3 estimated max if it beats your training max. Otherwise add one rounding step.',
@@ -205,6 +208,7 @@ export function SettingsPage({ onClose, onReset, programId }: SettingsPageProps)
   const [resetting, setResetting] = useState(false)
   const [resetError, setResetError] = useState('')
   const [exporting, setExporting] = useState<'CSV' | 'JSON' | null>(null)
+  const [exportWarning, setExportWarning] = useState<'CSV' | 'JSON' | null>(null)
   const [exportError, setExportError] = useState('')
   const [showBwLog, setShowBwLog] = useState(false)
   const [bwLogValue, setBwLogValue] = useState('')
@@ -253,7 +257,7 @@ export function SettingsPage({ onClose, onReset, programId }: SettingsPageProps)
     }
   }
 
-  async function handleExport(format: 'CSV' | 'JSON') {
+  async function exportSavedData(format: 'CSV' | 'JSON') {
     setExporting(format)
     setExportError('')
     try {
@@ -270,12 +274,25 @@ export function SettingsPage({ onClose, onReset, programId }: SettingsPageProps)
     }
   }
 
+  async function handleExport(format: 'CSV' | 'JSON') {
+    setExportError('')
+    setExporting(format)
+    try {
+      await flushWorkoutWrites()
+    } catch {
+      setExporting(null)
+      setExportWarning(format)
+      return
+    }
+    await exportSavedData(format)
+  }
+
   function togglePlate(plate: number) {
     const current = settings.availablePlates
     const next = current.includes(plate)
       ? current.filter((p) => p !== plate)
       : [...current, plate].sort((a, b) => b - a)
-    setSetting('available_plates', JSON.stringify(next))
+    setSetting(unit === 'kg' ? 'available_plates_kg' : 'available_plates', JSON.stringify(next))
   }
 
   return (
@@ -377,15 +394,19 @@ export function SettingsPage({ onClose, onReset, programId }: SettingsPageProps)
           <NumberSetting
             key={unit}
             label="Bar Weight"
-            value={displayWeight(settings.barWeight, unit)}
+            value={Math.round(settings.barWeight * 100) / 100}
             unit={unit}
-            onSave={(value) => setSetting('bar_weight', String(storedWeight(value, unit)))}
+            onSave={(value) => setSetting(
+              unit === 'kg' ? 'bar_weight_kg' : 'bar_weight',
+              String(unit === 'kg' ? value : storedWeight(value, unit)),
+            )}
           />
           <SettingRow label="Available Plates" last>
             <div className="flex gap-1.5 flex-wrap justify-end">
-              {ALL_PLATES.map((plate) => (
+              {(unit === 'kg' ? KG_PLATES : LB_PLATES).map((plate) => (
                 <button
                   key={plate}
+                  type="button"
                   onClick={() => togglePlate(plate)}
                   aria-pressed={settings.availablePlates.includes(plate)}
                   className={`px-2 py-1 rounded-md text-[14px] font-mono cursor-pointer border transition-colors min-h-[44px] min-w-[44px] active:border-accent ${
@@ -394,7 +415,7 @@ export function SettingsPage({ onClose, onReset, programId }: SettingsPageProps)
                       : 'bg-transparent border-border-elevated text-faint'
                   }`}
                 >
-                  {displayWeight(plate, unit)} {unit}
+                  {plate} {unit}
                 </button>
               ))}
             </div>
@@ -496,20 +517,17 @@ export function SettingsPage({ onClose, onReset, programId }: SettingsPageProps)
 
       <AnimatePresence>
         {showBwLog && (
-          <motion.div
-            className="fixed inset-0 bg-black/60 z-[300] flex items-end justify-center"
-            initial={{ opacity: 0 }}
-            animate={{ opacity: 1 }}
-            exit={{ opacity: 0 }}
-            onClick={() => { if (!loggingWeight) setShowBwLog(false) }}
+          <ModalSheet
+            title="Log Body Weight"
+            onClose={() => setShowBwLog(false)}
+            busy={loggingWeight}
           >
             <motion.div
-              className="bg-card w-full max-w-md rounded-t-2xl p-4 pb-[calc(16px+env(safe-area-inset-bottom))]"
+              className="bg-card w-full max-w-md max-h-full overflow-y-auto overscroll-contain rounded-t-2xl p-4 pb-[calc(16px+env(safe-area-inset-bottom))]"
               initial={{ y: '100%' }}
               animate={{ y: 0 }}
               exit={{ y: '100%' }}
               transition={{ type: 'spring', damping: 30, stiffness: 300 }}
-              onClick={(e) => e.stopPropagation()}
             >
               <div className="text-[17px] font-bold text-bright mb-3">Log Body Weight</div>
               <div className="flex gap-2 mb-4">
@@ -549,7 +567,24 @@ export function SettingsPage({ onClose, onReset, programId }: SettingsPageProps)
                 </div>
               )}
             </motion.div>
-          </motion.div>
+          </ModalSheet>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {exportWarning && (
+          <ConfirmModal
+            title="Export Saved Data?"
+            message="Recent workout changes could not be saved. This export will contain only data already stored on this device."
+            detail="Resolve the workout save error and retry for a complete export, or continue with saved data only."
+            confirmLabel="Export Saved Data"
+            onConfirm={() => {
+              const format = exportWarning
+              setExportWarning(null)
+              void exportSavedData(format)
+            }}
+            onCancel={() => setExportWarning(null)}
+          />
         )}
       </AnimatePresence>
 
@@ -558,7 +593,7 @@ export function SettingsPage({ onClose, onReset, programId }: SettingsPageProps)
           <ConfirmModal
             title="Reset All Data?"
             message="Permanently delete ALL programs, workouts, training maxes, notes, goals, body weight logs, settings, timers and exercise choices?"
-            detail={resetError || 'Only built-in templates will remain. This cannot be undone.'}
+            detail={resetError || 'Only built-in templates will remain. Any unsaved workout changes will be discarded. This cannot be undone.'}
             loading={resetting}
             confirmLabel="Reset Everything"
             danger

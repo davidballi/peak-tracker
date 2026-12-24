@@ -28,7 +28,6 @@ interface ExerciseCardProps {
 }
 
 export function ExerciseCard({
-  athletic,
   useAthleticWarmups,
   notesDisabled,
   plus,
@@ -71,7 +70,7 @@ export function ExerciseCard({
     }
   }
 
-  const mode = athletic ? movement(exercise.exerciseKey) : undefined
+  const mode = movement(exercise.exerciseKey)
   let top: (typeof sets)[number] | undefined
   if (plus && exercise.isWave) {
     for (const set of sets) if (!set.isWarmup && !set.isBackoff) top = set
@@ -120,6 +119,8 @@ export function ExerciseCard({
             <svg className="w-5 h-5" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/></svg>
           </button>
           <button
+            type="button"
+            aria-label={`Delete ${exercise.name}`}
             onClick={onDelete}
             className="bg-transparent border-none cursor-pointer min-w-[44px] min-h-[44px] flex items-center justify-center text-danger/40 hover:text-danger active:text-danger transition-colors"
           >

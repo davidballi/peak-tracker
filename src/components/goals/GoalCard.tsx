@@ -13,6 +13,16 @@ interface GoalCardProps {
 
 const GOAL_TYPE_LABELS = { e1rm: 'Est 1RM', weight: 'Weight', reps: 'Reps' }
 
+function formatGoalDate(value: string): string {
+  let normalized = value
+  if (/^\d{4}-\d{2}-\d{2}$/.test(value)) normalized = `${value}T00:00:00`
+  else if (/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?$/.test(value)) {
+    normalized = `${value.replace(' ', 'T')}Z`
+  }
+  const parsed = new Date(normalized)
+  return Number.isNaN(parsed.getTime()) ? value : parsed.toLocaleDateString()
+}
+
 export function GoalCard({ goal, onEdit, onDelete }: GoalCardProps) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
   const unit = useWeightUnit()
@@ -60,23 +70,27 @@ export function GoalCard({ goal, onEdit, onDelete }: GoalCardProps) {
         </div>
       </div>
 
-      {/* Deadline */}
-      {goal.deadline && (
-        <div className={`text-[16px] mb-2 ${isPastDeadline ? 'text-danger' : 'text-faint'}`}>
-          {isAchieved ? 'Achieved' : isPastDeadline ? 'Past deadline' : 'Deadline'}:{' '}
-          {new Date(`${goal.deadline}T00:00:00`).toLocaleDateString()}
+      {isAchieved ? (
+        <div className="text-[16px] mb-2 text-accent">
+          Achieved: {formatGoalDate(goal.achievedAt!)}
         </div>
-      )}
+      ) : goal.deadline ? (
+        <div className={`text-[16px] mb-2 ${isPastDeadline ? 'text-danger' : 'text-faint'}`}>
+          {isPastDeadline ? 'Past deadline' : 'Deadline'}: {formatGoalDate(goal.deadline)}
+        </div>
+      ) : null}
 
       {/* Actions */}
       <div className="flex gap-2">
         <button
+          type="button"
           onClick={() => onEdit(goal)}
           className="text-[16px] text-muted bg-transparent border border-border rounded px-3 py-2 min-h-[44px] cursor-pointer hover:text-bright active:text-bright"
         >
           Edit
         </button>
         <button
+          type="button"
           onClick={() => setShowDeleteConfirm(true)}
           className="text-[16px] text-faint bg-transparent border border-border rounded px-3 py-2 min-h-[44px] cursor-pointer hover:text-danger active:text-danger"
         >

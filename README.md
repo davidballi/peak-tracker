@@ -6,11 +6,12 @@ An iOS workout tracker with wave-loaded periodization (Garage Strength / Peak St
 
 - Wave-loaded periodization: 3 working weeks + 1 deload per block
 - Training max progression by estimated 1RM, fixed weight or percentage; Athletic carries maxes forward for manual review
-- Pounds or kilograms for display and entry; workout weights are stored in pounds
+- Pounds or kilograms for display and entry, with separate plate inventories and exact per-side loads. Workout weights are stored in pounds.
 - Log weights and reps for every set with per-exercise and per-workout notes
 - Lift history charts (e1RM trends, volume, all-lifts overlay)
 - Program builder with customizable days, exercises, and wave configs
-- Strength goals with progress tracking and achievement detection
+- Strength goals use completed sets and reflect corrections and deletions in the app and JSON backups.
+- If a workout cannot be saved, retry the save or use Settings to export only the data already saved.
 - Three built-in templates: Wave Periodization, Wendler's 5/3/1, and 5/3/1 Athletic
 - Switch between saved programs without losing history; export the selected program before resetting all programs
 - Local-only SQLite database (no cloud sync, no accounts)
@@ -39,8 +40,8 @@ npm install
 # Run in the iOS Simulator with native SQLite
 npm run tauri ios dev
 
-# Build for iOS
-npm run tauri ios build
+# Build for local installation (see documents/distribution.md for App Store export)
+npm run tauri -- ios build --export-method debugging --target aarch64
 
 # Frontend only with Vite (for quick React component iteration)
 npm run dev

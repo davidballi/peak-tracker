@@ -4,14 +4,13 @@ import { v4 as uuid } from 'uuid'
 import { withTransaction } from '../../lib/db'
 import { validateWeight } from '../../lib/calc'
 import { displayWeight, storedWeight, useWeightUnit } from '../../lib/units'
-import { advanceBlock, rollbackBlock } from '../../lib/blocks'
+import { rollbackBlock } from '../../lib/blocks'
 import { ConfirmModal } from '../ui/ConfirmModal'
 import type { ExerciseWithWave } from '../../types/program'
 
 const WEEK_LABELS = ['Wk1 (5s)', 'Wk2 (4s)', 'Wk3 (3s)', 'Wk4 (deload)']
 
 interface WorkoutControlsProps {
-  athletic?: boolean
   programId: string
   blockNum: number
   currentWeek: number
@@ -19,13 +18,13 @@ interface WorkoutControlsProps {
   waveExercises: ExerciseWithWave[]
   getEffectiveMax: (exerciseId: string) => number
   onWeekChange: (week: number) => void | Promise<void>
-  onAdvance: () => void | Promise<void>
+  onReload: () => void | Promise<void>
+  onAdvance: () => void
   busy: boolean
   runAction: (action: () => void | Promise<void>) => Promise<void>
 }
 
 export function WorkoutControls({
-  athletic,
   programId,
   blockNum,
   currentWeek,
@@ -33,6 +32,7 @@ export function WorkoutControls({
   waveExercises,
   getEffectiveMax,
   onWeekChange,
+  onReload,
   onAdvance,
   busy,
   runAction,
@@ -41,7 +41,6 @@ export function WorkoutControls({
   const [expanded, setExpanded] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editValue, setEditValue] = useState('')
-  const [showBlockConfirm, setShowBlockConfirm] = useState(false)
   const [showRollbackConfirm, setShowRollbackConfirm] = useState(false)
 
   const handleSaveMax = useCallback(
@@ -60,39 +59,23 @@ export function WorkoutControls({
         )
       })
       setEditingId(null)
-      await onAdvance()
+      await onReload()
     }),
-    [editValue, blockNum, onAdvance, runAction, unit, getEffectiveMax],
+    [editValue, blockNum, onReload, runAction, unit, getEffectiveMax],
   )
-
-  const handleAdvanceWeek = useCallback(() => runAction(async () => {
-      if (currentWeek < 3) {
-        await onWeekChange(currentWeek + 1)
-      } else {
-        await advanceBlock(programId, blockNum, cycle)
-        await onAdvance()
-      }
-  }), [currentWeek, programId, blockNum, cycle, onAdvance, onWeekChange, runAction])
-
-  const handleAdvanceClick = useCallback(() => {
-    if (currentWeek >= 3) {
-      setShowBlockConfirm(true)
-    } else {
-      handleAdvanceWeek()
-    }
-  }, [currentWeek, handleAdvanceWeek])
 
   const handleRollback = useCallback(() => runAction(async () => {
     await rollbackBlock(programId, blockNum, cycle)
-    await onAdvance()
-  }), [programId, blockNum, cycle, onAdvance, runAction])
+    await onReload()
+  }), [programId, blockNum, cycle, onReload, runAction])
 
   return (
     <div className="border-b border-border">
       {/* Collapsed bar */}
       <button
         onClick={() => setExpanded(!expanded)}
-        className="w-full px-4 py-2 flex items-center gap-2 bg-transparent border-none cursor-pointer min-h-[40px]"
+        aria-expanded={expanded}
+        className="w-full px-4 py-2 flex items-center gap-2 bg-transparent border-none cursor-pointer min-h-[44px]"
       >
         <svg
           className={`w-3 h-3 text-muted transition-transform ${expanded ? 'rotate-180' : ''}`}
@@ -106,7 +89,7 @@ export function WorkoutControls({
           <path d="M6 9l6 6 6-6" />
         </svg>
         <span className="text-[15px] text-muted">
-          {(athletic && waveExercises[0]?.weeks?.find(w => w.weekIndex === currentWeek)?.label) || WEEK_LABELS[currentWeek]} · Block {blockNum}
+          {waveExercises[0]?.weeks?.find(w => w.weekIndex === currentWeek)?.label || WEEK_LABELS[currentWeek]} · Block {blockNum}
         </span>
       </button>
 
@@ -126,9 +109,10 @@ export function WorkoutControls({
                 {[0, 1, 2, 3].map((w) => (
                   <button
                     key={w}
+                    aria-pressed={w === currentWeek}
                     disabled={busy}
                     onClick={() => void runAction(() => onWeekChange(w))}
-                    className={`flex-1 py-2 min-h-[40px] border-none rounded text-[15px] cursor-pointer ${
+                    className={`flex-1 py-2 min-h-[44px] border-none rounded text-[15px] cursor-pointer ${
                       w === currentWeek
                         ? 'bg-accent text-bg'
                         : 'bg-border text-muted'
@@ -168,7 +152,7 @@ export function WorkoutControls({
                             <button
                               disabled={busy}
                               onClick={() => handleSaveMax(ex.id)}
-                              className="bg-success border-none rounded text-white px-2.5 py-1 min-h-[40px] text-[15px] cursor-pointer"
+                              className="bg-success border-none rounded text-white px-2.5 py-1 min-h-[44px] text-[15px] cursor-pointer"
                             >
                               Done
                             </button>
@@ -176,8 +160,9 @@ export function WorkoutControls({
                         ) : (
                           <button
                             disabled={busy}
+                            aria-label={`Edit ${ex.name} training max: ${displayWeight(mx, unit)} ${unit}`}
                             onClick={() => { setEditingId(ex.id); setEditValue(String(displayWeight(mx, unit))) }}
-                            className="bg-transparent border border-border-elevated rounded text-accent px-2 py-1 min-h-[40px] text-[15px] cursor-pointer font-mono"
+                            className="bg-transparent border border-border-elevated rounded text-accent px-2 py-1 min-h-[44px] text-[15px] cursor-pointer font-mono"
                           >
                             {displayWeight(mx, unit)} {unit}
                           </button>
@@ -190,9 +175,9 @@ export function WorkoutControls({
 
               {/* Advance button */}
               <button
-                onClick={handleAdvanceClick}
+                onClick={onAdvance}
                 disabled={busy}
-                className="w-full py-2 border-none rounded-md cursor-pointer bg-success text-white text-[15px] font-semibold disabled:opacity-50"
+                className="w-full py-2 min-h-[44px] border-none rounded-md cursor-pointer bg-success text-white text-[15px] font-semibold active:opacity-80 disabled:opacity-50"
               >
                 {currentWeek < 3 ? `Advance to Week ${currentWeek + 2}` : 'Start New Block →'}
               </button>
@@ -209,17 +194,6 @@ export function WorkoutControls({
             </div>
 
             <AnimatePresence>
-              {showBlockConfirm && (
-                <ConfirmModal
-                  title="Start New Block?"
-                  message={athletic ? 'Start the next block with your current training maxes?' : 'Start the next block using the training max strategy selected in Settings?'}
-                  detail={athletic ? 'Edit individual maxes in the new block when ready.' : 'TM increases are capped at 20% per block for safety.'}
-                  confirmLabel="Start New Block"
-                  loading={busy}
-                  onConfirm={() => { setShowBlockConfirm(false); handleAdvanceWeek() }}
-                  onCancel={() => setShowBlockConfirm(false)}
-                />
-              )}
               {showRollbackConfirm && (
                 <ConfirmModal
                   title="Go Back One Block?"

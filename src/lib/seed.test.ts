@@ -153,7 +153,7 @@ describe('SQLite migration regressions', () => {
 })
 
 describe('SQLite transaction contract', () => {
-  it.each([0, -1, Number.NaN, Infinity])('rejects a custom wave max of %s without replacing the active program', async (baseMax) => {
+  it.each([0, -1, Number.NaN, Infinity, 2001])('rejects a custom wave max of %s without replacing the active program', async (baseMax) => {
     fixture()
     const program: GeneratedProgram = {
       name: 'Custom',
@@ -172,6 +172,7 @@ describe('SQLite transaction contract', () => {
     'DELETE FROM wave_week_set_templates',
     'UPDATE wave_week_set_templates SET percentage = 0',
     'UPDATE wave_warmup_templates SET reps = -1',
+    'UPDATE wave_week_set_templates SET reps = 101',
   ])('rejects a broken wave template before activation: %s', async (damage) => {
     await seedIfNeeded()
     state.sqlite.exec(`INSERT INTO programs (id, name, is_active) VALUES ('original', 'Original', 1); ${damage}`)
@@ -234,5 +235,26 @@ describe('SQLite transaction contract', () => {
     const id = await createProgramFromBuilder(program)
     expect(rows('SELECT id FROM programs WHERE is_active = 1')).toEqual([{ id }])
     expect(rows('SELECT * FROM wave_week_sets').length).toBeGreaterThan(0)
+  })
+
+  it.each([
+    { sets: 0, reps: 10, defaultWeight: 100, label: 'zero sets' },
+    { sets: 51, reps: 10, defaultWeight: 100, label: '51 sets' },
+    { sets: 3, reps: 0, defaultWeight: 100, label: 'zero reps' },
+    { sets: 3, reps: 101, defaultWeight: 100, label: '101 reps' },
+    { sets: 3, reps: 10, defaultWeight: 2001, label: 'over-max weight' },
+    { sets: 3, reps: 10, defaultWeight: -1, label: 'negative weight' },
+  ])('rejects a custom standard exercise with $label without activating it', async ({ sets, reps, defaultWeight }) => {
+    state.sqlite.exec(`INSERT INTO programs (id, name, is_active) VALUES ('original', 'Original', 1)`)
+    const program: GeneratedProgram = {
+      name: 'Custom',
+      days: [{
+        name: 'Day', subtitle: 'Day 1', focus: '',
+        exercises: [{ name: 'Squat', key: 'squat', category: 'absolute', isWave: false, baseMax: 0, sets, reps, defaultWeight, note: '' }],
+      }],
+    }
+    await expect(createProgramFromBuilder(program)).rejects.toThrow(/sets|reps|weight/i)
+    expect(rows('SELECT id, is_active FROM programs')).toEqual([{ id: 'original', is_active: 1 }])
+    expect(rows('SELECT * FROM exercises')).toEqual([])
   })
 })

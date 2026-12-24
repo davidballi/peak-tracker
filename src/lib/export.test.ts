@@ -73,10 +73,19 @@ describe('JSON backup', () => {
         { id: 'w', day_id: 'd', athletic_warmups: 2, sets: [{ id: 's', exercise_id: 'e', weight: 100 }] },
       ],
       trainingMaxes: [{ id: 'tm', exercise_id: 'e', value: 125 }],
-      goals: [{ id: 'g', exercise_id: 'e', target_value: 145 }],
+      goals: [{ id: 'g', exercise_id: 'e', target_value: 145, achieved_at: '2026-01-05 10:00:00' }],
       settings: { unit_system: 'kg' },
       bodyWeight: [{ id: 'bw', weight: 80, unit: 'kg', logged_at: '2026-01-01' }],
     })
+  })
+
+  it('reflects deleted evidence without writing to goals when exporting', async () => {
+    sqlite.exec(`UPDATE strength_goals SET achieved_at = '2026-01-05' WHERE id = 'g';
+                 DELETE FROM set_logs WHERE id = 's3'`)
+    const backup = JSON.parse(await buildJsonBackup('p'))
+    expect(backup.goals).toMatchObject([{ id: 'g', achieved_at: null }])
+    expect(sqlite.prepare(`SELECT achieved_at FROM strength_goals WHERE id = 'g'`).get())
+      .toMatchObject({ achieved_at: '2026-01-05' })
   })
 
   it('includes workout and exercise notes and only this program’s linked wave tables', async () => {
@@ -171,6 +180,14 @@ describe('native file sharing', () => {
     invoke.mockRejectedValueOnce('No active window')
     await expect(shareFile('data', 'data.csv', 'text/csv')).rejects.toBe('No active window')
     expect(invoke).toHaveBeenCalledWith('share_export', { content: 'data', filename: 'data.csv' })
+  })
+
+  it('offers the Web Share API on a desktop host without UIKit', async () => {
+    invoke.mockResolvedValueOnce(false)
+    const share = vi.fn().mockResolvedValue(undefined)
+    vi.stubGlobal('navigator', { share, canShare: () => true })
+    await shareFile('data', 'data.csv', 'text/csv')
+    expect(share.mock.calls[0][0].files[0].name).toBe('data.csv')
   })
 
   it('only ignores a cancelled browser share sheet, not permission errors', async () => {

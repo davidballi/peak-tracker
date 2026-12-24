@@ -54,30 +54,77 @@ export function bwMultiple(e1rm: number, bodyWeight: number): number | null {
   return Math.round((e1rm / bodyWeight) * 100) / 100
 }
 
-/** Exact load per side. Try heavier plates first, backtracking for limited inventories. */
+/**
+ * Exact load per side. Works in hundredths so kilogram plates such as 1.25
+ * remain exact. Pound mode preserves the original heavier-first selection;
+ * kilogram mode prefers practical matched pairs over mixed odd plate sets.
+ */
 export function calculatePlates(
   targetWeight: number,
   barWeight: number,
   availablePlates: number[],
+  unit: WeightUnit = 'lb',
 ): number[] {
   if (!Number.isFinite(targetWeight) || !Number.isFinite(barWeight)) return []
   if (targetWeight <= barWeight || targetWeight > MAX_WEIGHT || barWeight < 0) return []
-  const target = (targetWeight - barWeight) / 2
-  const plates = availablePlates.filter(p => p >= 0.01 && p <= target).sort((a, b) => b - a)
-  const result: number[] = []
-  const failed = plates.map(() => new Set<number>())
-  function fill(index: number, remaining: number): boolean {
-    if (Math.abs(remaining) < 1e-8) return true
-    if (index === plates.length || failed[index].has(remaining)) return false
-    const plate = plates[index]
-    for (let n = Math.floor((remaining + 1e-8) / plate); n >= 0; n--) {
-      if (fill(index + 1, remaining - n * plate)) {
-        for (let j = 0; j < n; j++) result.push(plate)
-        return true
-      }
+
+  const perSide = (targetWeight - barWeight) * 50
+  const target = Math.round(perSide)
+  if (Math.abs(perSide - target) > 1e-6 || target <= 0) return []
+
+  const plates = [...new Set(availablePlates
+    .filter(p => Number.isFinite(p) && p >= 0.01 && p * 100 <= target + 1e-6)
+    .map(p => Math.round(p * 100))
+    .filter(p => p > 0))]
+    .sort((a, b) => b - a)
+  const memo = new Map<number, number[] | null>()
+
+  function isBetter(candidate: number[], current: number[]): boolean {
+    if (candidate.length !== current.length) return candidate.length < current.length
+    const candidateKinds = new Set(candidate).size
+    const currentKinds = new Set(current).size
+    if (candidateKinds !== currentKinds) return candidateKinds < currentKinds
+    for (let i = 0; i < candidate.length; i++) {
+      if (candidate[i] !== current[i]) return candidate[i] > current[i]
     }
-    failed[index].add(remaining)
     return false
   }
-  return fill(0, target) ? result.reverse() : []
+
+  function fill(index: number, remaining: number): number[] | null {
+    if (remaining === 0) return []
+    if (index === plates.length) return null
+    const key = index * (target + 1) + remaining
+    const cached = memo.get(key)
+    if (cached !== undefined) return cached
+
+    const plate = plates[index]
+    const maxCount = Math.floor(remaining / plate)
+    if (unit === 'lb') {
+      // Legacy pound behavior: first exact solution using heavier plates first.
+      for (let count = maxCount; count >= 0; count--) {
+        const suffix = fill(index + 1, remaining - count * plate)
+        if (suffix) {
+          const result = [...Array<number>(count).fill(plate), ...suffix]
+          memo.set(key, result)
+          return result
+        }
+      }
+      memo.set(key, null)
+      return null
+    }
+
+    let best: number[] | null = null
+    for (let count = maxCount; count >= 0; count--) {
+      if (best && count >= best.length) continue
+      const suffix = fill(index + 1, remaining - count * plate)
+      if (!suffix) continue
+      const candidate = [...Array<number>(count).fill(plate), ...suffix]
+      if (!best || isBetter(candidate, best)) best = candidate
+    }
+    memo.set(key, best)
+    return best
+  }
+
+  const result = fill(0, target)
+  return result ? result.map(p => p / 100) : []
 }

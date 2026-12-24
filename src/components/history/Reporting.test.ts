@@ -13,6 +13,7 @@ import { GoalCard } from '../goals/GoalCard'
 import { GoalEditor } from '../goals/GoalEditor'
 import { SetLogList } from './SetLogList'
 import { StatCards } from './StatCards'
+import { historyExerciseLabel, loadHistoryExercises } from '../../lib/main-lifts'
 
 let sqlite: DatabaseSync
 let host: HTMLDivElement
@@ -90,6 +91,64 @@ it('counts sessions once only with completed sets and reports the keyed PR in kg
   await act(async () => root.render(createElement(DashboardView, { programId: 'p', programName: 'Program', blockNum: 1, currentWeek: 0 })))
   expect(host.textContent).toContain('1Logged Sessions')
   expect(host.textContent).toContain('Bench Press90.72 kg(2.0x BW)')
+})
+
+it('keeps equal-timestamp imported and current sessions in deterministic block order', async () => {
+  sqlite.exec(`
+    INSERT INTO days (id, program_id, day_index, name) VALUES ('chrono-day', 'p', 2, 'Chronology Day');
+    INSERT INTO exercises (id, day_id, exercise_index, exercise_key, name, category) VALUES
+      ('chrono', 'chrono-day', 0, 'chrono', 'Chronology', 'absolute');
+    INSERT INTO workout_logs (id, program_id, day_id, block_num, week_index, cycle, started_at) VALUES
+      ('old-import', 'p', 'chrono-day', 18, 0, 0, '2026-06-10 10:00:00'),
+      ('new-block-2', 'p', 'chrono-day', 2, 0, 0, '2026-06-10 10:00:00'),
+      ('new-block-1', 'p', 'chrono-day', 1, 0, 0, '2026-06-10 10:00:00');
+    INSERT INTO set_logs (id, workout_log_id, exercise_id, set_index, weight, reps, is_completed, logged_at) VALUES
+      ('chrono-18', 'old-import', 'chrono', 0, 100, 1, 1, '2026-06-10 10:00:00'),
+      ('chrono-2', 'new-block-2', 'chrono', 0, 300, 1, 1, '2026-06-10 10:00:00'),
+      ('chrono-1', 'new-block-1', 'chrono', 0, 200, 1, 1, '2026-06-10 10:00:00');
+  `)
+  const latest = await mountHook(() => useHistory('p'))
+  await act(async () => latest().loadExerciseHistory('chrono'))
+  const history = latest()
+  expect(history.e1rmData.map(point => [point.label, point.e1rm])).toEqual([
+    ['B1 W1', 200],
+    ['B2 W1', 300],
+    ['B18 W1', 100],
+  ])
+  expect(history.volumeData.map(point => point.label)).toEqual(['B1 W1', 'B2 W1', 'B18 W1'])
+  expect(history.setLogHistory.map(point => point.id)).toEqual(['chrono-18', 'chrono-2', 'chrono-1'])
+})
+
+it('keeps drafts with a weight or reps and omits only empty ghost rows', async () => {
+  sqlite.exec(`
+    INSERT INTO exercises (id, day_id, exercise_index, exercise_key, name, category) VALUES
+      ('drafts-ex', 'd', 3, 'drafts', 'Drafts', 'acc');
+    INSERT INTO workout_logs (id, program_id, day_id, block_num, week_index, cycle) VALUES
+      ('drafts', 'p', 'd', 5, 0, 0);
+    INSERT INTO set_logs (id, workout_log_id, exercise_id, set_index, weight, reps, is_completed) VALUES
+      ('weight-only', 'drafts', 'drafts-ex', 1, 185, NULL, 0),
+      ('reps-only', 'drafts', 'drafts-ex', 2, NULL, 5, 0),
+      ('ghost', 'drafts', 'drafts-ex', 3, NULL, NULL, 0);
+  `)
+  const latest = await mountHook(() => useHistory('p'))
+  await act(async () => latest().loadExerciseHistory('drafts-ex'))
+  expect(latest().setLogHistory.map(entry => entry.id)).toEqual(['weight-only', 'reps-only'])
+  expect(latest().setLogHistory.map(entry => [entry.weight, entry.reps])).toEqual([[185, null], [null, 5]])
+})
+
+it('labels duplicate exercise names with their day without changing exercise identity', async () => {
+  sqlite.exec(`
+    INSERT INTO days (id, program_id, day_index, name) VALUES ('d2', 'p', 1, 'Pull Day');
+    INSERT INTO exercises (id, day_id, exercise_index, exercise_key, name, category) VALUES
+      ('leg-raise-1', 'd', 3, '531_ab1', 'Hanging Leg Raise', 'acc'),
+      ('leg-raise-2', 'd2', 0, '531_leg_raise', 'Hanging Leg Raise', 'acc');
+  `)
+  const rows = await loadHistoryExercises(db as unknown as Parameters<typeof loadHistoryExercises>[0], 'p')
+  const first = rows.find(row => row.id === 'leg-raise-1')!
+  const second = rows.find(row => row.id === 'leg-raise-2')!
+  expect(historyExerciseLabel(first, rows)).toBe('Hanging Leg Raise (Day)')
+  expect(historyExerciseLabel(second, rows)).toBe('Hanging Leg Raise (Pull Day)')
+  expect(first.id).not.toBe(second.id)
 })
 
 it('excludes unchecked work from max, volume and all-lift charts and converts history cards and logs to kg', async () => {

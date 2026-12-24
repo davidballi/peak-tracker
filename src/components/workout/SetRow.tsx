@@ -1,13 +1,13 @@
 import { useRef, useState } from 'react'
 import type { ComputedSet } from '../../lib/wave'
 import type { SetLogState } from '../../hooks/useWorkoutLog'
-import { calculatePlates } from '../../lib/calc'
+import { calculatePlates, MAX_REPS, MAX_WEIGHT } from '../../lib/calc'
 import { displayWeight, storedWeight, useWeightUnit } from '../../lib/units'
 import { hapticLight } from '../../lib/haptics'
 import type { movement } from '../../lib/athletic'
 
 interface SetRowProps {
-  mode?: ReturnType<typeof movement>
+  mode: ReturnType<typeof movement>
   plus?: boolean
   set: ComputedSet | { index: number; label: string; weight: number; reps: number; isWarmup: false; isBackoff: false }
   exerciseId: string
@@ -37,6 +37,7 @@ export function SetRow({
 }: SetRowProps) {
   const [confirmClear, setConfirmClear] = useState(false)
   const [draft, setDraft] = useState<string | null>(null)
+  const [repsDraft, setRepsDraft] = useState<string | null>(null)
   const unit = useWeightUnit()
   const unitName = unit === 'kg' ? 'kilograms' : 'pounds'
 
@@ -45,6 +46,7 @@ export function SetRow({
   const initialWeight = useRef(weight)
   const displayReps = logState?.reps ?? set.reps
   const hasData = logState !== undefined && (logState.weight != null || logState.reps != null)
+  const plateTarget = displayWeight(weight, unit)
 
   if (confirmClear) {
     return (
@@ -52,7 +54,12 @@ export function SetRow({
         <div className="flex items-center justify-center gap-2 p-[5px_6px] rounded-[5px] bg-danger/[0.09]">
           <span className="text-[17px] text-danger font-semibold">Clear?</span>
           <button
-            onClick={() => { onClear(exerciseId, set.index); setDraft(null); setConfirmClear(false) }}
+            onClick={() => {
+              onClear(exerciseId, set.index)
+              setDraft(null)
+              setRepsDraft(null)
+              setConfirmClear(false)
+            }}
             className="bg-danger border-none rounded-[5px] text-white px-3 py-1 text-[17px] font-semibold cursor-pointer min-h-[44px]"
           >
             Yes
@@ -77,9 +84,13 @@ export function SetRow({
       >
         {/* Checkbox */}
         <button
+          type="button"
+          aria-pressed={isCompleted}
+          aria-label={`${isCompleted ? 'Mark incomplete' : 'Mark complete'}: set ${set.label}`}
           onClick={() => {
             hapticLight()
             setDraft(null)
+            setRepsDraft(null)
             onToggleComplete(exerciseId, set.index, weight, displayReps)
           }}
           className={`min-w-[44px] min-h-[44px] flex items-center justify-center cursor-pointer shrink-0`}
@@ -122,17 +133,22 @@ export function SetRow({
             onChange={(e) => {
               const text = e.target.value.replace(',', '.')
               if (!/^\d*\.?\d{0,2}$/.test(text)) return
+              let value = mode.bodyweight ? '0' : ''
+              if (text !== '' && text !== '.') {
+                const input = Number(text)
+                if (!Number.isFinite(input)) return
+                const lb = input === displayWeight(initialWeight.current, unit)
+                  ? initialWeight.current : storedWeight(input, unit)
+                if (lb > MAX_WEIGHT) return
+                value = String(lb)
+              }
               setDraft(text)
-              const value = text === '' || text === '.'
-                ? (mode?.bodyweight ? '0' : '')
-                : String(Number(text) === displayWeight(initialWeight.current, unit)
-                  ? initialWeight.current : storedWeight(Number(text), unit))
               onWeightChange(exerciseId, set.index, value)
             }}
             onBlur={() => setDraft(null)}
             onFocus={(e) => { initialWeight.current = weight; e.currentTarget.select() }}
             readOnly={isCompleted}
-            className={`min-w-0 w-full bg-bg border border-border rounded px-1.5 py-2 text-[18px] font-mono text-right outline-none ${
+            className={`min-w-0 w-full min-h-[44px] bg-bg border border-border rounded px-1.5 py-2 text-[18px] font-mono text-right outline-none ${
               isCompleted ? 'text-success opacity-60' : 'text-bright focus:border-accent'
             }`}
           />
@@ -147,12 +163,20 @@ export function SetRow({
           <input
             aria-label={mode?.eachSide ? 'Reps per side' : 'Reps'}
             type="text"
-            inputMode="decimal"
-            value={displayReps ?? ''}
-            onChange={(e) => onRepsChange(exerciseId, set.index, e.target.value)}
+            inputMode="numeric"
+            pattern="[0-9]*"
+            maxLength={3}
+            value={repsDraft ?? (displayReps ?? '')}
+            onChange={(e) => {
+              const text = e.target.value
+              if (!/^\d{0,3}$/.test(text) || Number(text) > MAX_REPS) return
+              setRepsDraft(text)
+              onRepsChange(exerciseId, set.index, text)
+            }}
+            onBlur={() => setRepsDraft(null)}
             onFocus={(e) => e.currentTarget.select()}
             readOnly={isCompleted}
-            className={`w-full bg-bg border border-border rounded px-1.5 py-2 text-[18px] font-mono text-right outline-none ${
+            className={`w-full min-h-[44px] bg-bg border border-border rounded px-1.5 py-2 text-[18px] font-mono text-right outline-none ${
               isCompleted ? 'text-success opacity-60' : 'text-bright focus:border-accent'
             }`}
           />
@@ -166,6 +190,8 @@ export function SetRow({
         {/* Clear button */}
         {(hasData || isCompleted) && (
           <button
+            type="button"
+            aria-label={`Clear set ${set.label}`}
             onClick={() => setConfirmClear(true)}
             className="bg-transparent border-none cursor-pointer min-w-[44px] min-h-[44px] flex items-center justify-center text-[17px] text-faint shrink-0 leading-none opacity-50 hover:opacity-100 active:opacity-100"
           >
@@ -173,14 +199,14 @@ export function SetRow({
           </button>
         )}
       </div>
-      {!mode?.bodyweight && weight > barWeight && (() => {
-        const plates = calculatePlates(weight, barWeight, availablePlates)
+      {mode.barbell && plateTarget > barWeight && (() => {
+        const plates = calculatePlates(plateTarget, barWeight, availablePlates, unit)
         if (plates.length === 0) return <div className="pl-[58px] pb-1 text-xs text-muted">No exact plate combination</div>
         return (
-          <div className="flex items-center gap-1 pl-[58px] pb-1">
+          <div className="flex flex-wrap items-center gap-1 pl-[58px] pb-1">
             {plates.map((plate, i) => (
-              <span key={i} className="px-1 py-0.5 bg-border/50 rounded text-[11px] text-faint font-mono">
-                {displayWeight(plate, unit)}
+              <span key={i} className="px-1 py-0.5 bg-border rounded text-[13px] text-text font-mono">
+                {plate}
               </span>
             ))}
             <span className="text-[11px] text-muted ml-0.5">{unit} per side</span>

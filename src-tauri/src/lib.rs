@@ -8,16 +8,28 @@ extern "C" {
     fn forge_impact(style: i32);
 }
 
+fn impact_style(style: &str) -> Result<i32, &'static str> {
+    match style {
+        "light" => Ok(0),
+        "medium" => Ok(1),
+        "heavy" => Ok(2),
+        _ => Err("Unknown impact style"),
+    }
+}
+
+fn export_name(filename: &str) -> Result<std::ffi::CString, &'static str> {
+    let (stem, extension) = filename.rsplit_once('.').ok_or("Invalid export filename")?;
+    if stem.is_empty() || filename.contains(['/', '\\']) || !matches!(extension, "json" | "csv") {
+        return Err("Invalid export filename");
+    }
+    std::ffi::CString::new(filename).map_err(|_| "Invalid export filename")
+}
+
 #[tauri::command]
 fn haptic_feedback(style: String) -> Result<(), &'static str> {
+    let impact = impact_style(&style)?;
     #[cfg(target_os = "ios")]
     {
-        let impact = match style.as_str() {
-            "light" => 0,
-            "medium" => 1,
-            "heavy" => 2,
-            _ => return Err("Unknown impact style"),
-        };
         // SAFETY: ios.m receives a validated UIKit style by value and
         // dispatches all feedback generator work to the main queue.
         unsafe { forge_impact(impact) };
@@ -25,16 +37,17 @@ fn haptic_feedback(style: String) -> Result<(), &'static str> {
     }
     #[cfg(not(target_os = "ios"))]
     {
-        let _ = style;
+        let _ = impact;
         Err("Haptic feedback requires iOS")
     }
 }
 
 #[tauri::command]
-async fn share_export(filename: String, content: String) -> Result<(), String> {
+async fn share_export(filename: String, content: String) -> Result<bool, String> {
+    let name = export_name(&filename)?;
     #[cfg(target_os = "ios")]
     {
-        use std::ffi::{c_char, c_void, CStr, CString};
+        use std::ffi::{c_char, c_void, CStr};
         use tokio::sync::oneshot;
 
         type Completion = oneshot::Sender<Result<(), String>>;
@@ -48,7 +61,8 @@ async fn share_export(filename: String, content: String) -> Result<(), String> {
             );
         }
         extern "C" fn finish(context: *mut c_void, error: *const c_char) {
-            // UIKit calls back exactly once. Its UTF-8 message lives through this call.
+            // SAFETY: ForgeShare owns the raw sender and consumes it once,
+            // including on teardown. The error string lives through this call.
             let sender = unsafe { Box::from_raw(context.cast::<Completion>()) };
             let result = if error.is_null() {
                 Ok(())
@@ -58,10 +72,6 @@ async fn share_export(filename: String, content: String) -> Result<(), String> {
             let _ = sender.send(result);
         }
 
-        if filename.contains('/') || !(filename.ends_with(".json") || filename.ends_with(".csv")) {
-            return Err("Invalid export filename".into());
-        }
-        let name = CString::new(filename).map_err(|_| "Invalid export filename")?;
         let (tx, rx) = oneshot::channel::<Result<(), String>>();
         // forge_share writes the file synchronously; only the owned completion
         // sender crosses the dispatch to UIKit's main queue.
@@ -74,12 +84,43 @@ async fn share_export(filename: String, content: String) -> Result<(), String> {
                 finish,
             );
         }
-        rx.await.map_err(|_| "Share sheet closed unexpectedly")?
+        rx.await.map_err(|_| "Share sheet closed unexpectedly")??;
+        Ok(true)
     }
     #[cfg(not(target_os = "ios"))]
     {
-        let _ = (filename, content);
-        Err("Native file sharing requires iOS".into())
+        let _ = (name, content);
+        Ok(false) // Web Share or download instead of UIKit.
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_local_export_filenames_are_accepted() {
+        for invalid in [
+            "../history.csv",
+            "a/b.json",
+            "a\\b.csv",
+            "a\0.csv",
+            "a.pdf",
+            ".json",
+        ] {
+            assert!(export_name(invalid).is_err());
+        }
+        for valid in ["forge-history.csv", "backup-2026-01-01.json"] {
+            assert_eq!(export_name(valid).unwrap().to_bytes(), valid.as_bytes());
+        }
+    }
+
+    #[test]
+    fn haptics_use_only_supported_impact_styles() {
+        assert_eq!(impact_style("light"), Ok(0));
+        assert_eq!(impact_style("medium"), Ok(1));
+        assert_eq!(impact_style("heavy"), Ok(2));
+        assert!(impact_style("unknown").is_err());
     }
 }
 

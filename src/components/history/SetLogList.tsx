@@ -45,8 +45,8 @@ export function SetLogList({ entries, onDelete, mode }: SetLogListProps) {
           <div className="text-[16px] text-muted font-bold mb-1">{group.label}</div>
           <div className="space-y-0.5">
             {group.entries.map((entry) => {
-              const load = `${displayWeight(entry.weight, unit)} ${unit}`
-              const showMax = entry.isCompleted && !mode?.bodyweight && !mode?.repsOnly && entry.weight > 0 && entry.reps > 0
+              const load = entry.weight == null ? null : `${displayWeight(entry.weight, unit)} ${unit}`
+              const showMax = entry.isCompleted && !mode?.bodyweight && !mode?.repsOnly && (entry.weight ?? 0) > 0 && (entry.reps ?? 0) > 0
               return (
                 <div
                   key={entry.id}
@@ -54,16 +54,24 @@ export function SetLogList({ entries, onDelete, mode }: SetLogListProps) {
                 >
                   <div className="flex flex-1 flex-wrap items-center gap-x-2">
                     <span className="text-faint w-6">S{entry.setIndex + 1}</span>
-                    {!mode?.repsOnly && <>
+                    {entry.reps != null && !mode?.repsOnly && (load != null || mode?.bodyweight) && <>
                       <span className="text-accent font-mono">
                         {mode?.bodyweight ? (entry.weight ? `BW +${load}` : 'BW') : load}
                       </span>
                       <span className="text-dim">x</span>
                     </>}
-                    <span className="text-bright font-mono">
-                      {entry.reps}{mode?.eachSide ? '/side' : mode?.repsOnly ? ' reps' : ''}
-                    </span>
-                    {showMax && <span className="text-faint">= {displayWeight(estimatedOneRepMax(entry.weight, entry.reps), unit)} {unit} e1RM</span>}
+                    {entry.reps != null ? (
+                      <span className="text-bright font-mono">
+                        {entry.reps}{mode?.eachSide ? '/side' : mode?.repsOnly ? ' reps' : ''}
+                      </span>
+                    ) : (
+                      !mode?.repsOnly && (
+                        mode?.bodyweight
+                          ? <span className="text-accent font-mono">{entry.weight ? `BW +${load}` : 'BW'}</span>
+                          : load != null && <span className="text-accent font-mono">{load}</span>
+                      )
+                    )}
+                    {showMax && <span className="text-faint">= {displayWeight(estimatedOneRepMax(entry.weight ?? 0, entry.reps ?? 0), unit)} {unit} e1RM</span>}
                     {!entry.isCompleted && <span className="text-muted">Incomplete</span>}
                   </div>
                   {confirmId === entry.id ? (
@@ -83,6 +91,7 @@ export function SetLogList({ entries, onDelete, mode }: SetLogListProps) {
                     </div>
                   ) : (
                     <button
+                      aria-label={`Delete set ${entry.setIndex + 1}`}
                       onClick={() => setConfirmId(entry.id)}
                       className="text-faint hover:text-danger active:text-danger bg-transparent border-none cursor-pointer text-[17px] min-w-[44px] min-h-[44px] flex items-center justify-center"
                     >

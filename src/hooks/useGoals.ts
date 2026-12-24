@@ -1,185 +1,195 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { v4 as uuid } from 'uuid'
-import type Database from '@tauri-apps/plugin-sql'
-import { getDb, withTransaction } from '../lib/db'
-import { computeGoalCurrentValue, type GoalSetRow } from '../lib/goal-progress'
+import { getDb, withTransaction, withWriteLock } from '../lib/db'
+import {
+  readProgramGoals,
+  reconcileProgramGoals,
+  type ReconciledProgramGoal,
+} from '../lib/goal-progress'
 import { hapticMedium } from '../lib/haptics'
+import { createLatestRequest } from '../lib/history-stats'
 import type { GoalType } from '../types/goal'
 
-export interface GoalWithProgress {
-  id: string
-  exerciseId: string
-  exerciseName: string
-  goalType: GoalType
-  targetValue: number
-  currentValue: number
-  progress: number // 0-100
-  deadline: string | null
-  achievedAt: string | null
-  createdAt: string
+export type GoalWithProgress = ReconciledProgramGoal
+
+export interface UseGoalsResult {
+  goals: GoalWithProgress[]
+  loading: boolean
+  error: string | null
+  createGoal: (
+    exerciseId: string,
+    goalType: GoalType,
+    targetValue: number,
+    deadline: string | null,
+  ) => Promise<string>
+  updateGoal: (
+    goalId: string,
+    updates: { targetValue?: number; deadline?: string | null },
+  ) => Promise<void>
+  deleteGoal: (goalId: string) => Promise<void>
+  checkAchievements: () => Promise<GoalWithProgress[]>
+  retry: () => Promise<void>
+  reload: () => Promise<void>
 }
 
-interface GoalRow {
-  id: string
-  exercise_id: string
-  exercise_name: string
-  goal_type: GoalType
-  target_value: number
-  deadline: string | null
-  achieved_at: string | null
-  created_at: string
+function errorMessage(error: unknown, fallback: string): string {
+  return error instanceof Error ? error.message : fallback
 }
 
-function completedGoalSets(db: Database, programId: string, exerciseIds: string[]) {
-  const placeholders = exerciseIds.map(() => '?').join(',')
-  return db.select<Array<GoalSetRow & { exerciseId: string }>>(
-    `SELECT sl.exercise_id AS exerciseId, sl.weight, sl.reps
-     FROM set_logs sl
-     JOIN workout_logs wl ON sl.workout_log_id = wl.id
-     WHERE wl.program_id = ? AND sl.is_completed = 1 AND sl.exercise_id IN (${placeholders})`,
-    [programId, ...exerciseIds],
-  )
-}
-
-export function useGoals(programId: string) {
+export function useGoals(programId: string): UseGoalsResult {
   const [goals, setGoals] = useState<GoalWithProgress[]>([])
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const requests = useRef(createLatestRequest())
 
   const loadGoals = useCallback(async () => {
-    const db = await getDb()
-
-    const rows = await db.select<GoalRow[]>(
-      `SELECT sg.id, sg.exercise_id, e.name AS exercise_name, sg.goal_type, sg.target_value, sg.deadline, sg.achieved_at, sg.created_at
-       FROM strength_goals sg
-       JOIN exercises e ON sg.exercise_id = e.id
-       JOIN days d ON e.day_id = d.id
-       WHERE d.program_id = ?
-       ORDER BY sg.created_at DESC`,
-      [programId],
-    )
-
-    // One set_logs fetch for all goal exercises instead of 3 queries per goal
-    // (each db call is a Tauri IPC round-trip)
-    const setsByExercise = new Map<string, GoalSetRow[]>()
-    const exerciseIds = [...new Set(rows.map((r) => r.exercise_id))]
-    if (exerciseIds.length > 0) {
-      const setRows = await completedGoalSets(db, programId, exerciseIds)
-      for (const row of setRows) {
-        const list = setsByExercise.get(row.exerciseId)
-        if (list) list.push(row)
-        else setsByExercise.set(row.exerciseId, [row])
+    const request = requests.current.begin()
+    setLoading(true)
+    setError(null)
+    try {
+      const db = await getDb()
+      const next = await readProgramGoals(db, programId)
+      if (request.isCurrent()) setGoals(next)
+    } catch (err) {
+      if (request.isCurrent()) {
+        // A failed reload must not leave another program's goals on screen.
+        setGoals([])
+        setError(errorMessage(err, 'Unable to load goals'))
       }
+    } finally {
+      if (request.isCurrent()) setLoading(false)
     }
-
-    const enriched: GoalWithProgress[] = rows.map((row) => {
-      const goalType = row.goal_type
-      const currentValue = computeGoalCurrentValue(goalType, setsByExercise.get(row.exercise_id) ?? [])
-      const progress = row.target_value > 0 ? Math.min(100, Math.round((currentValue / row.target_value) * 100)) : 0
-
-      return {
-        id: row.id,
-        exerciseId: row.exercise_id,
-        exerciseName: row.exercise_name,
-        goalType,
-        targetValue: row.target_value,
-        currentValue,
-        progress,
-        deadline: row.deadline,
-        achievedAt: row.achieved_at,
-        createdAt: row.created_at,
-      }
-    })
-
-    setGoals(enriched)
-    setLoading(false)
   }, [programId])
 
   useEffect(() => {
-    loadGoals()
+    void loadGoals()
+    return () => requests.current.invalidate()
   }, [loadGoals])
 
   const createGoal = useCallback(
     async (exerciseId: string, goalType: GoalType, targetValue: number, deadline: string | null) => {
-      const db = await getDb()
       const id = uuid()
-      await db.execute(
-        `INSERT INTO strength_goals (id, exercise_id, goal_type, target_value, deadline) VALUES (?, ?, ?, ?, ?)`,
-        [id, exerciseId, goalType, targetValue, deadline],
-      )
-      await loadGoals()
-      return id
+      setError(null)
+      try {
+        await withTransaction(async (db) => {
+          const [exercise] = await db.select<Array<{ id: string }>>(
+            `SELECT e.id FROM exercises e
+             JOIN days d ON e.day_id = d.id
+             WHERE e.id = ? AND d.program_id = ?`,
+            [exerciseId, programId],
+          )
+          if (!exercise) throw new Error('Exercise not found in this program')
+          await db.execute(
+            `INSERT INTO strength_goals (id, exercise_id, goal_type, target_value, deadline) VALUES (?, ?, ?, ?, ?)`,
+            [id, exerciseId, goalType, targetValue, deadline],
+          )
+          await reconcileProgramGoals(db, programId)
+        })
+        await loadGoals()
+        return id
+      } catch (err) {
+        setError(errorMessage(err, 'Unable to create goal'))
+        throw err
+      }
     },
-    [loadGoals],
+    [loadGoals, programId],
   )
 
   const updateGoal = useCallback(
     async (goalId: string, updates: { targetValue?: number; deadline?: string | null }) => {
-      await withTransaction(async (db) => {
-        const [goal] = await db.select<Omit<GoalRow, 'exercise_name'>[]>(
-          `SELECT sg.id, sg.exercise_id, sg.goal_type, sg.target_value, sg.deadline, sg.achieved_at, sg.created_at
-           FROM strength_goals sg
-           JOIN exercises e ON sg.exercise_id = e.id
-           JOIN days d ON e.day_id = d.id
-           WHERE sg.id = ? AND d.program_id = ?`,
-          [goalId, programId],
-        )
-        if (!goal) throw new Error('Goal no longer exists')
-        const target = updates.targetValue ?? goal.target_value
-        const deadline = updates.deadline === undefined ? goal.deadline : updates.deadline
-        let achievedAt = goal.achieved_at
-        if (achievedAt && target !== goal.target_value) {
-          const sets = await completedGoalSets(db, programId, [goal.exercise_id])
-          if (computeGoalCurrentValue(goal.goal_type, sets) < target) achievedAt = null
-        }
-        await db.execute(
-          `UPDATE strength_goals SET target_value = ?, deadline = ?, achieved_at = ? WHERE id = ?`,
-          [target, deadline, achievedAt, goalId],
-        )
-      })
-      await loadGoals()
+      setError(null)
+      try {
+        await withTransaction(async (db) => {
+          const [goal] = await db.select<Array<{
+            id: string
+            target_value: number
+            deadline: string | null
+            achieved_at: string | null
+          }>>(
+            `SELECT sg.id, sg.target_value, sg.deadline, sg.achieved_at
+             FROM strength_goals sg
+             JOIN exercises e ON sg.exercise_id = e.id
+             JOIN days d ON e.day_id = d.id
+             WHERE sg.id = ? AND d.program_id = ?`,
+            [goalId, programId],
+          )
+          if (!goal) throw new Error('Goal no longer exists')
+          const target = updates.targetValue ?? goal.target_value
+          const deadline = updates.deadline === undefined ? goal.deadline : updates.deadline
+          const targetChanged = target !== goal.target_value
+          await db.execute(
+            `UPDATE strength_goals SET target_value = ?, deadline = ?, achieved_at = ? WHERE id = ?`,
+            [target, deadline, targetChanged ? null : goal.achieved_at, goalId],
+          )
+          // Re-evaluate invalidation/re-achievement using the edited target.
+          await reconcileProgramGoals(db, programId)
+        })
+        await loadGoals()
+      } catch (err) {
+        setError(errorMessage(err, 'Unable to update goal'))
+        throw err
+      }
     },
     [loadGoals, programId],
   )
 
   const deleteGoal = useCallback(
     async (goalId: string) => {
-      const db = await getDb()
-      await db.execute(`DELETE FROM strength_goals WHERE id = ?`, [goalId])
-      setGoals((prev) => prev.filter((g) => g.id !== goalId))
+      setError(null)
+      try {
+        await withWriteLock(async () => {
+          const db = await getDb()
+          await db.execute(
+            `DELETE FROM strength_goals
+             WHERE id = ? AND exercise_id IN (
+               SELECT e.id FROM exercises e
+               JOIN days d ON e.day_id = d.id
+               WHERE d.program_id = ?
+             )`,
+            [goalId, programId],
+          )
+        })
+        setGoals((prev) => prev.filter((goal) => goal.id !== goalId))
+      } catch (err) {
+        setError(errorMessage(err, 'Unable to delete goal'))
+      }
     },
-    [],
+    [programId],
   )
 
   const checkAchievements = useCallback(async () => {
-    const db = await getDb()
-    const achieved: GoalWithProgress[] = []
-
-    for (const goal of goals) {
-      if (!goal.achievedAt && goal.currentValue >= goal.targetValue) {
-        const result = await db.execute(
-          `UPDATE strength_goals SET achieved_at = datetime('now')
-           WHERE id = ? AND target_value = ? AND achieved_at IS NULL`,
-          [goal.id, goal.targetValue],
-        )
-        if (result.rowsAffected) achieved.push(goal)
-      }
+    const request = requests.current.begin()
+    setError(null)
+    try {
+      const result = await withTransaction((db) => reconcileProgramGoals(db, programId))
+      const current = request.isCurrent()
+      if (current) setGoals(result.goals)
+      if (current && result.newlyAchieved.length > 0) void hapticMedium()
+      if (!current) return []
+      return result.newlyAchieved
+        .map((change) => result.goals.find((goal) => goal.id === change.goalId))
+        .filter((goal): goal is GoalWithProgress => goal !== undefined)
+    } catch (err) {
+      if (request.isCurrent()) setError(errorMessage(err, 'Unable to check goal achievements'))
+      return []
+    } finally {
+      if (request.isCurrent()) setLoading(false)
     }
+  }, [programId])
 
-    if (achieved.length > 0) {
-      hapticMedium()
-      await loadGoals()
-    }
-
-    return achieved
-  }, [goals, loadGoals])
+  const retry = useCallback(async () => {
+    await checkAchievements()
+  }, [checkAchievements])
 
   return {
     goals,
     loading,
+    error,
     createGoal,
     updateGoal,
     deleteGoal,
     checkAchievements,
+    retry,
     reload: loadGoals,
   }
 }

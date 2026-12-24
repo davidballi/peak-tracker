@@ -33,6 +33,13 @@ it('distinguishes complete, ambiguous partial, current and preview Athletic sess
       INSERT INTO set_logs (id,workout_log_id,exercise_id,set_index,weight,reps,is_completed)
         VALUES ('replacement','full','e',5,185,1,1)`)
     expect(dates.get('full')?.started_at).toBe('2000')
+    db.exec(`INSERT INTO set_logs (id, workout_log_id, exercise_id, set_index, weight, reps, is_completed) VALUES
+      ('empty','new','e',0,NULL,NULL,0),('bw','new','e',1,0,NULL,0),('reps','new','e',2,NULL,8,0),
+      ('weight','new','e',3,175,NULL,0),('completed','new','e',4,NULL,NULL,1)`)
+    migrate('019_empty_set_drafts')
+    expect(db.prepare("SELECT id FROM set_logs WHERE workout_log_id = 'new' ORDER BY set_index").all())
+      .toEqual([{ id: 'bw' }, { id: 'reps' }, { id: 'weight' }, { id: 'completed' }])
+    expect(dates.get('partial')?.started_at).toBe('2001')
   } finally {
     db.close()
   }

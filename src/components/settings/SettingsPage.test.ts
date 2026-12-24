@@ -82,15 +82,15 @@ it('uses kg for bar, increment and plate labels but preserves pounds in settings
   act(() => button('22.68 kg').click())
   enter('20')
   act(() => button('Done').click())
-  expect(setSetting.mock.calls[0][0]).toBe('bar_weight')
-  expect(Number(setSetting.mock.calls[0][1])).toBeCloseTo(44.09246, 2)
+  expect(setSetting.mock.calls[0][0]).toBe('bar_weight_kg')
+  expect(Number(setSetting.mock.calls[0][1])).toBe(20)
   act(() => button('2.72 kg').click())
   enter('2.5')
   act(() => button('Done').click())
   expect(setSetting.mock.calls[1][0]).toBe('tm_increment_default')
   expect(Number(setSetting.mock.calls[1][1])).toBeCloseTo(5.51156, 2)
-  act(() => button('20.41 kg').click())
-  expect(setSetting).toHaveBeenCalledWith('available_plates', '[35,25,10,5,2.5]')
+  act(() => button('25 kg').click())
+  expect(setSetting).toHaveBeenCalledWith('available_plates_kg', '[20,15,10,5,2.5,1.25]')
 })
 
 it('does not drift the canonical bar setting when accepting its rounded kg display', () => {
@@ -150,7 +150,7 @@ it('keeps rejected unit changes visible and discards stale drafts after a unit s
   settings = parseSettings({ unit_system: 'kg' })
   render()
   expect(host.querySelector('input')).toBeNull()
-  expect(host.textContent).toContain('20.41 kg')
+  expect(host.textContent).toContain('20 kg')
 })
 
 it('displays settings persistence errors', () => {

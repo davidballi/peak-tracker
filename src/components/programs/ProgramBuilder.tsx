@@ -1,7 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import { v4 as uuid } from 'uuid'
-import { getDb, withTransaction } from '../../lib/db'
+import { getDb, withTransaction, withWriteLock } from '../../lib/db'
 import { saveWaveConfig } from '../../lib/seed'
 import { displayWeight, useWeightUnit } from '../../lib/units'
 import { changeDayOrder, checkDayDeletion } from './program-days'
@@ -9,6 +9,9 @@ import { CATEGORY_CONFIG } from '../../lib/constants'
 import { ExerciseEditor, type ExerciseFormData } from './ExerciseEditor'
 import type { ExerciseCategory } from '../../types/program'
 import { ConfirmModal } from '../ui/ConfirmModal'
+import { dayTabLabel, validateDayLabels } from '../../lib/day-labels'
+import { validateExerciseBounds } from '../../lib/exercise-limits'
+import { exerciseSlug } from '../../lib/exercise-library'
 
 interface ProgramBuilderProps {
   programId: string
@@ -51,6 +54,7 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
   const [editingExercise, setEditingExercise] = useState<{ dayId: string; exercise?: ExRow } | null>(null)
   const [editingDay, setEditingDay] = useState<string | null>(null)
   const [dayEditValue, setDayEditValue] = useState({ name: '', subtitle: '', focus: '' })
+  const [dayEditError, setDayEditError] = useState<string | null>(null)
   const [programName, setProgramName] = useState('')
   const [pendingDeleteDay, setPendingDeleteDay] = useState<DayRow | null>(null)
   const [pendingDeleteExercise, setPendingDeleteExercise] = useState<{ id: string; dayId: string; name: string; logCount: number } | null>(null)
@@ -145,19 +149,31 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
   }
 
   async function handleSaveDayEdit(dayId: string) {
-    const db = await getDb()
-    await db.execute(`UPDATE days SET name = ?, subtitle = ?, focus = ? WHERE id = ?`, [
-      dayEditValue.name.trim().slice(0, 100),
-      dayEditValue.subtitle.trim().slice(0, 100),
-      dayEditValue.focus.trim().slice(0, 200),
-      dayId,
-    ])
+    const name = dayEditValue.name.trim().slice(0, 100)
+    const subtitle = dayEditValue.subtitle.trim().slice(0, 100)
+    const validation = validateDayLabels(name, subtitle)
+    if (validation) {
+      setDayEditError(validation)
+      return
+    }
+    setDayEditError(null)
+    await withWriteLock(async () => {
+      const db = await getDb()
+      await db.execute(`UPDATE days SET name = ?, subtitle = ?, focus = ? WHERE id = ?`, [
+        name,
+        subtitle,
+        dayEditValue.focus.trim().slice(0, 200),
+        dayId,
+      ])
+    })
     setEditingDay(null)
     await refreshAfterMutation()
   }
 
   async function handleSaveExercise(data: ExerciseFormData) {
     if (!editingExercise) return
+    const bounds = validateExerciseBounds(data)
+    if (bounds) throw new Error(bounds)
     await withTransaction(async (db) => {
       const exerciseId = editingExercise.exercise?.id ?? uuid()
       if (editingExercise.exercise) {
@@ -173,7 +189,7 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
           [editingExercise.dayId],
         )
         const newIndex = indices[0].next_index
-        const exerciseKey = data.name.toLowerCase().replace(/[^a-z0-9]/g, '_')
+        const exerciseKey = exerciseSlug(data.name)
         await db.execute(
           `INSERT INTO exercises (id, day_id, exercise_index, exercise_key, name, category, sets, reps, default_weight, note, is_wave) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [exerciseId, editingExercise.dayId, newIndex, exerciseKey, data.name, data.category, data.sets, data.reps, data.defaultWeight, data.note, data.isWave ? 1 : 0],
@@ -258,21 +274,21 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
       </button>
 
       {/* Day tabs */}
-      <div className="flex gap-1 mb-3 flex-wrap">
+      <div className="flex gap-1 mb-3 overflow-x-auto pb-1 -mx-1 px-1">
         {days.map((day, i) => (
           <button
             key={day.id}
             onClick={() => { setSelectedDay(i); setError(null) }}
-            className={`min-h-[44px] min-w-[44px] px-2.5 py-1.5 rounded-md text-[17px] border-none cursor-pointer ${
+            className={`flex-shrink-0 min-h-[44px] min-w-[44px] px-2.5 py-1.5 rounded-md text-[17px] border-none cursor-pointer whitespace-nowrap ${
               i === selectedDay ? 'bg-accent text-bg font-bold' : 'bg-border text-muted'
             }`}
           >
-            {day.subtitle || day.name}
+            {dayTabLabel(day, i)}
           </button>
         ))}
         <button
           onClick={() => runAction(handleAddDay)}
-          className="min-h-[44px] px-2.5 py-1.5 rounded-md text-[17px] border border-dashed border-border bg-transparent text-faint cursor-pointer hover:text-muted active:text-muted"
+          className="flex-shrink-0 min-h-[44px] px-2.5 py-1.5 rounded-md text-[17px] border border-dashed border-border bg-transparent text-faint cursor-pointer whitespace-nowrap hover:text-muted active:text-muted"
         >
           + Day
         </button>
@@ -287,14 +303,14 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
                 value={dayEditValue.name}
                 onChange={(e) => setDayEditValue({ ...dayEditValue, name: e.target.value })}
                 className="w-full bg-bg border border-border-elevated rounded text-bright p-1.5 text-[18px]"
-                placeholder="Day name"
+                placeholder="Day name (e.g. Day 1)"
                 autoFocus
               />
               <input
                 value={dayEditValue.subtitle}
                 onChange={(e) => setDayEditValue({ ...dayEditValue, subtitle: e.target.value })}
                 className="w-full bg-bg border border-border-elevated rounded text-bright p-1.5 text-[18px]"
-                placeholder="Day title (shown in tabs)"
+                placeholder="Tab label (e.g. Squat Day)"
               />
               <input
                 value={dayEditValue.focus}
@@ -302,6 +318,7 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
                 className="w-full bg-bg border border-border-elevated rounded text-bright p-1.5 text-[18px]"
                 placeholder="Focus area"
               />
+              {dayEditError && <div role="alert" className="text-danger text-[16px]">{dayEditError}</div>}
               <div className="flex gap-1">
                 <button onClick={() => runAction(() => handleSaveDayEdit(currentDay.id))} className="text-[16px] bg-success text-white border-none rounded px-3 py-2 min-h-[44px] cursor-pointer">Save</button>
                 <button onClick={() => setEditingDay(null)} className="text-[16px] text-muted border border-border bg-transparent rounded px-3 py-2 min-h-[44px] cursor-pointer">Cancel</button>
@@ -310,8 +327,8 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
           ) : (
             <div className="flex justify-between items-start">
               <div>
-                <div className="text-[19px] font-bold text-bright">{currentDay.subtitle || currentDay.name}</div>
-                {currentDay.subtitle && currentDay.name !== currentDay.subtitle && (
+                <div className="text-[19px] font-bold text-bright">{dayTabLabel(currentDay, selectedDay)}</div>
+                {currentDay.name !== dayTabLabel(currentDay, selectedDay) && (
                   <div className="text-[15px] text-faint mt-0.5">{currentDay.name}</div>
                 )}
                 {currentDay.focus && <div className="text-[16px] text-dim mt-0.5">{currentDay.focus}</div>}
@@ -338,7 +355,11 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
                   </>
                 )}
                 <button
-                  onClick={() => { setEditingDay(currentDay.id); setDayEditValue({ name: currentDay.name, subtitle: currentDay.subtitle, focus: currentDay.focus }) }}
+                  onClick={() => {
+                    setDayEditError(null)
+                    setEditingDay(currentDay.id)
+                    setDayEditValue({ name: currentDay.name, subtitle: currentDay.subtitle, focus: currentDay.focus })
+                  }}
                   className="text-[16px] text-muted bg-transparent border border-border rounded px-3 py-2 min-h-[44px] cursor-pointer active:text-bright"
                 >
                   Edit

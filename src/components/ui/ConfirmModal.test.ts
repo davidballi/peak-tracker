@@ -62,6 +62,25 @@ describe('ConfirmModal accessibility', () => {
     expect(document.activeElement).toBe(opener)
   })
 
+  it('keeps one focus trap when an editor exits beneath another fallback dialog', () => {
+    Object.defineProperty(HTMLDialogElement.prototype, 'showModal', { configurable: true, writable: true, value: undefined })
+    const modal = (title: string) => createElement(ConfirmModal, {
+      key: title, title, message: 'Ready?', onCancel: cancel, onConfirm: confirm,
+    })
+    act(() => root.render([modal('First')]))
+    act(() => root.render([modal('First'), modal('Second')]))
+    const top = document.querySelectorAll('dialog')[1]
+    expect(top.contains(document.activeElement)).toBe(true)
+    act(() => root.render([modal('Second')]))
+    expect(top.contains(document.activeElement)).toBe(true)
+    expect(document.body.style.overflow).toBe('hidden')
+    act(() => opener.focus())
+    expect(document.activeElement).toBe(top)
+    act(() => root.render(null))
+    expect(document.body.style.overflow).toBe('')
+    expect(document.activeElement).toBe(opener)
+  })
+
   it('focuses the dialog when mounted already loading', () => {
     render(true)
     expect(document.activeElement).toBe(document.querySelector('dialog'))
@@ -133,6 +152,14 @@ describe('ConfirmModal accessibility', () => {
     expect(document.activeElement).toBe(no)
     act(() => root.render(null))
     expect(document.activeElement).toBe(opener)
+  })
+
+  it('handles Escape on a focused button even if the WebView never sends cancel', () => {
+    render()
+    const escape = new KeyboardEvent('keydown', { key: 'Escape', bubbles: true, cancelable: true })
+    act(() => document.activeElement!.dispatchEvent(escape))
+    expect(cancel).toHaveBeenCalledOnce()
+    expect(escape.defaultPrevented).toBe(true)
   })
 
   it('cancels native Escape without letting the browser bypass exit animations', () => {

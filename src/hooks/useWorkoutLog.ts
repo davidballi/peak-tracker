@@ -22,13 +22,16 @@ export async function flushWorkoutWrites() {
 }
 
 /**
- * Unmount workout consumers first, then await this BEFORE replacing/resetting
- * the database. In-flight operations settle; queued/failed old-database edits
- * are deliberately discarded and retained callbacks become inert.
+ * Only for deliberate reset with workout consumers unmounted. Drain active
+ * writes first, but retain failed edits for retry if the reset rolls back.
  * Normal navigation must use flushWorkoutWrites instead.
  */
-export async function resetWorkoutSessionCache() {
+export async function resetWorkoutSessionCache(reset?: () => Promise<void>) {
   const previous = [...sessions.values()]
+  if (reset) {
+    await Promise.allSettled(previous.map(session => session.flush()))
+    await reset()
+  }
   sessions.clear()
   await Promise.all(previous.map((session) => session.dispose()))
 }

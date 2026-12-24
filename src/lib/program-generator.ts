@@ -1,5 +1,20 @@
 import type { ExerciseCategory } from '../types/program'
 import { EXERCISE_LIBRARY, type LibraryExercise } from './exercise-library'
+import { prescriptionError } from './exercise-limits'
+import { MAX_WEIGHT, roundToNearest5 } from './calc'
+
+/**
+ * Starter training max for generated wave lifts. A TM is a training input,
+ * not a goal: it starts slightly above the library working weight rather
+ * than doubling it, and is shown/editable in Review before saving.
+ */
+const STARTER_TM_MULTIPLIER = 1.25
+
+/** Safe, plate-friendly starter TM in canonical lb. */
+export function starterTrainingMax(workingWeight: number): number {
+  if (!Number.isFinite(workingWeight) || workingWeight <= 0) return 0
+  return Math.min(MAX_WEIGHT, roundToNearest5(workingWeight * STARTER_TM_MULTIPLIER))
+}
 
 // ── Public types ──────────────────────────────────────────────────────────────
 
@@ -49,6 +64,9 @@ function buildExercise(
   const reps = overrides?.reps ?? lib.defaultReps
   const weight = overrides?.defaultWeight ?? lib.defaultWeight
 
+  const problem = prescriptionError(sets, reps, weight)
+  if (problem) throw new Error(`${lib.name}: ${problem}`)
+
   return {
     name: lib.name,
     key: lib.key,
@@ -58,7 +76,7 @@ function buildExercise(
     defaultWeight: weight,
     note: overrides?.note ?? '',
     isWave,
-    baseMax: isWave ? weight * 2 : 0,
+    baseMax: isWave ? starterTrainingMax(weight) : 0,
   }
 }
 

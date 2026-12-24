@@ -3,6 +3,7 @@ import type { ExerciseFormData } from '../programs/ExerciseEditor'
 import { v4 as uuid } from 'uuid'
 import type { WeightUnit } from '../../lib/calc'
 import { displayWeight } from '../../lib/units'
+import { exerciseSlug } from '../../lib/exercise-library'
 
 export interface TaggedExercise {
   exercise: GeneratedExercise
@@ -36,7 +37,7 @@ export function exerciseToFormData(ex: GeneratedExercise): ExerciseFormData {
 export function formDataToExercise(formData: ExerciseFormData, existingKey?: string): GeneratedExercise {
   return {
     name: formData.name,
-    key: existingKey ?? formData.name.toLowerCase().replace(/[^a-z0-9]/g, '_'),
+    key: existingKey ?? exerciseSlug(formData.name),
     category: formData.category,
     sets: formData.isWave ? 0 : formData.sets,
     reps: formData.isWave ? 0 : formData.reps,

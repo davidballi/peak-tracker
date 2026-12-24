@@ -130,9 +130,13 @@ export function createWorkoutSession(
       if (loadFailed || !state.id) await load()
     },
     edit: (exerciseId: string, setIndex: number, field: 'weight' | 'reps', value: string) => {
-      const raw = value === '' ? null : parseFloat(value)
+      const raw = value === '' ? null : Number(value)
       const validated = field === 'weight' ? validateWeight(raw) : validateReps(raw)
-      update({ ...rowFor(exerciseId, setIndex), [field]: validated })
+      if (validated !== raw) return
+      const existing = state.logs[`${exerciseId}_${setIndex}`]
+      if ((existing?.[field] ?? null) === validated) return
+      const next = { ...rowFor(exerciseId, setIndex), [field]: validated }
+      update(next, !next.isCompleted && next.weight === null && next.reps === null)
     },
     toggle: (exerciseId: string, setIndex: number, weight?: number, reps?: number) => {
       const row = rowFor(exerciseId, setIndex)

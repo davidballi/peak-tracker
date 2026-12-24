@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { getDb } from '../../lib/db'
 import { estimatedOneRepMax, bwMultiple } from '../../lib/calc'
 import { MAIN_LIFTS } from '../../lib/constants'
@@ -6,6 +6,8 @@ import { findMainLiftExerciseId, loadHistoryExercises } from '../../lib/main-lif
 import { displayWeight, useWeightUnit } from '../../lib/units'
 import { useAppStore } from '../../store/appStore'
 import { useSettings } from '../../hooks/useSettings'
+import { flushWorkoutWrites } from '../../hooks/useWorkoutLog'
+import { createLatestRequest } from '../../lib/history-stats'
 
 interface DashboardViewProps {
   programId: string
@@ -23,51 +25,67 @@ interface LiftPr {
 export function DashboardView({ programId, programName, blockNum, currentWeek }: DashboardViewProps) {
   const [liftPrs, setLiftPrs] = useState<LiftPr[]>([])
   const [totalSessions, setTotalSessions] = useState(0)
+  const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
+  const requests = useRef(createLatestRequest())
   const setCurrentView = useAppStore((s) => s.setCurrentView)
   const { settings } = useSettings()
   const unit = useWeightUnit()
 
   const loadDashboard = useCallback(async () => {
-    const db = await getDb()
+    const request = requests.current.begin()
+    setLoading(true)
+    setError(null)
+    try {
+      await flushWorkoutWrites().catch(() => {})
+      const db = await getDb()
 
-    const sessions = await db.select<Array<{ cnt: number }>>(
-      `SELECT COUNT(DISTINCT wl.id) AS cnt
-       FROM workout_logs wl
-       JOIN set_logs sl ON sl.workout_log_id = wl.id
-       WHERE wl.program_id = ? AND sl.is_completed = 1`,
-      [programId],
-    )
-    setTotalSessions(sessions[0]?.cnt ?? 0)
-
-    const prs: LiftPr[] = []
-    const exercises = await loadHistoryExercises(db, programId)
-    for (const lift of MAIN_LIFTS) {
-      const exerciseId = findMainLiftExerciseId(exercises, lift)
-      if (!exerciseId) continue
-
-      const rows = await db.select<Array<{ weight: number; reps: number }>>(
-        `SELECT sl.weight, sl.reps FROM set_logs sl
-         JOIN workout_logs wl ON sl.workout_log_id = wl.id
-         WHERE sl.exercise_id = ? AND wl.program_id = ?
-           AND sl.is_completed = 1 AND sl.weight > 0 AND sl.reps > 0`,
-        [exerciseId, programId],
+      const sessions = await db.select<Array<{ cnt: number }>>(
+        `SELECT COUNT(DISTINCT wl.id) AS cnt
+         FROM workout_logs wl
+         JOIN set_logs sl ON sl.workout_log_id = wl.id
+         WHERE wl.program_id = ? AND sl.is_completed = 1`,
+        [programId],
       )
+      if (!request.isCurrent()) return
+      setTotalSessions(sessions[0]?.cnt ?? 0)
 
-      let best = 0
-      for (const r of rows) {
-        const e1rm = estimatedOneRepMax(r.weight, r.reps)
-        if (e1rm > best) best = e1rm
-      }
+      const prs: LiftPr[] = []
+      const exercises = await loadHistoryExercises(db, programId)
+      for (const lift of MAIN_LIFTS) {
+        const exerciseId = findMainLiftExerciseId(exercises, lift)
+        if (!exerciseId) continue
 
-      if (best > 0) {
-        prs.push({ name: lift.name, color: lift.color, bestE1rm: best })
+        const rows = await db.select<Array<{ weight: number; reps: number }>>(
+          `SELECT sl.weight, sl.reps FROM set_logs sl
+           JOIN workout_logs wl ON sl.workout_log_id = wl.id
+           WHERE sl.exercise_id = ? AND wl.program_id = ?
+             AND sl.is_completed = 1 AND sl.weight > 0 AND sl.reps > 0
+           ORDER BY wl.started_at, wl.block_num, wl.week_index, wl.cycle, sl.set_index`,
+          [exerciseId, programId],
+        )
+
+        let best = 0
+        for (const r of rows) {
+          const e1rm = estimatedOneRepMax(r.weight, r.reps)
+          if (e1rm > best) best = e1rm
+        }
+
+        if (best > 0) {
+          prs.push({ name: lift.name, color: lift.color, bestE1rm: best })
+        }
       }
+      if (request.isCurrent()) setLiftPrs(prs)
+    } catch (err) {
+      if (request.isCurrent()) setError(err instanceof Error ? err.message : 'Unable to load dashboard')
+    } finally {
+      if (request.isCurrent()) setLoading(false)
     }
-    setLiftPrs(prs)
   }, [programId])
 
   useEffect(() => {
-    loadDashboard()
+    void loadDashboard()
+    return () => requests.current.invalidate()
   }, [loadDashboard])
 
   return (
@@ -101,7 +119,19 @@ export function DashboardView({ programId, programName, blockNum, currentWeek }:
       </div>
 
       {/* Stats */}
-      <div className="mb-5">
+      {loading && <div className="text-center py-8 text-muted text-xs">Loading...</div>}
+
+      {error && (
+        <div role="alert" className="text-danger text-sm py-3">
+          {error}
+          <button
+            className="min-h-[44px] min-w-[44px] ml-3 text-accent active:text-bright"
+            onClick={() => void loadDashboard()}
+          >Retry</button>
+        </div>
+      )}
+
+      {!loading && !error && <div className="mb-5">
         <div className="text-[16px] text-dim font-semibold tracking-wider mb-2">OVERVIEW</div>
         <div className="grid grid-cols-2 gap-2">
           <div className="bg-card border border-border-elevated rounded-lg shadow-card p-3">
@@ -113,10 +143,10 @@ export function DashboardView({ programId, programName, blockNum, currentWeek }:
             <div className="text-[16px] text-muted">Current Block</div>
           </div>
         </div>
-      </div>
+      </div>}
 
       {/* PRs */}
-      {liftPrs.length > 0 && (
+      {!error && liftPrs.length > 0 && (
         <div className="mb-5">
           <div className="text-[16px] text-dim font-semibold tracking-wider mb-2">PERSONAL RECORDS (Est 1RM)</div>
           <div className="space-y-1.5">

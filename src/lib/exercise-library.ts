@@ -524,6 +524,22 @@ export const EXERCISE_LIBRARY: LibraryExercise[] = [
 
 // ── Helper functions ─────────────────────────────────────────────────────
 
+export function exerciseSlug(name: string) {
+  return name.toLowerCase().replace(/[^a-z0-9]/g, '_')
+}
+
+// Editors save slugs; templates can use shorthand. Resolve at read time so
+// renames and existing logs keep their original exercise keys.
+const aliases = new Map<string, string>()
+for (const { key, name } of EXERCISE_LIBRARY) {
+  const slug = exerciseSlug(name)
+  if (slug !== key) aliases.set(slug, key)
+}
+
+export function libraryKey(key: string) {
+  return aliases.get(key) ?? key
+}
+
 /** Return all exercises that target a given muscle group. */
 export function getExercisesByMuscle(muscle: string): LibraryExercise[] {
   return EXERCISE_LIBRARY.filter((ex) => ex.muscles.includes(muscle))

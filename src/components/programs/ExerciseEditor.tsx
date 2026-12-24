@@ -1,8 +1,9 @@
 import { useState } from 'react'
-import { motion } from 'framer-motion'
 import type { ExerciseCategory } from '../../types/program'
 import { CATEGORY_CONFIG } from '../../lib/constants'
 import { displayWeight, storedWeight, useWeightUnit } from '../../lib/units'
+import { validateExerciseBounds } from '../../lib/exercise-limits'
+import { ModalSheet } from '../ui/ModalSheet'
 
 export interface ExerciseFormData {
   name: string
@@ -38,6 +39,8 @@ export function ExerciseEditor({ initial, onSave, onClose }: ExerciseEditorProps
   const unit = useWeightUnit()
   const [maxText, setMaxText] = useState<string | null>(null)
   const [weightText, setWeightText] = useState<string | null>(null)
+  const [setsText, setSetsText] = useState<string | null>(null)
+  const [repsText, setRepsText] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
@@ -51,30 +54,27 @@ export function ExerciseEditor({ initial, onSave, onClose }: ExerciseEditorProps
     return value === displayWeight(original, unit) ? original : storedWeight(value, unit)
   }
 
+  function readCount(text: string | null, original: number) {
+    if (text === null) return original
+    const raw = text.trim()
+    if (!/^\d+$/.test(raw)) return NaN
+    return Number(raw)
+  }
+
   async function handleSubmit() {
     const trimmedName = data.name.trim().slice(0, 100)
     if (!trimmedName) return setError('Enter an exercise name.')
     const baseMax = data.isWave ? readWeight(maxText, data.baseMax) : data.baseMax
     const defaultWeight = data.isWave ? data.defaultWeight : readWeight(weightText, data.defaultWeight)
-    if (data.isWave && (!Number.isFinite(baseMax) || baseMax <= 0)) {
-      return setError('Enter a training max greater than zero.')
-    }
-    if (!data.isWave && (!Number.isFinite(defaultWeight) || defaultWeight < 0)) {
-      return setError('Enter a valid weight or leave it blank for bodyweight.')
-    }
-    if (!data.isWave && (data.sets <= 0 || data.reps <= 0)) {
-      return setError('Enter positive sets and reps.')
-    }
+    const sets = data.isWave ? data.sets : readCount(setsText, data.sets)
+    const reps = data.isWave ? data.reps : readCount(repsText, data.reps)
+    const next = { ...data, sets, reps, baseMax, defaultWeight, name: trimmedName, note: data.note.trim().slice(0, 500) }
+    const problem = validateExerciseBounds(next, unit)
+    if (problem) return setError(problem)
     setError(null)
     setSaving(true)
     try {
-      await onSave({
-        ...data,
-        baseMax,
-        defaultWeight,
-        name: trimmedName,
-        note: data.note.trim().slice(0, 500),
-      })
+      await onSave(next)
     } catch (cause) {
       setError(`Could not save exercise: ${cause instanceof Error ? cause.message : String(cause)}`)
       setSaving(false)
@@ -82,23 +82,8 @@ export function ExerciseEditor({ initial, onSave, onClose }: ExerciseEditorProps
   }
 
   return (
-    <motion.div
-      className="fixed inset-0 bg-black/70 z-[200] flex items-center justify-center"
-      onClick={(e) => { if (!saving && e.target === e.currentTarget) onClose() }}
-      initial={{ opacity: 0 }}
-      animate={{ opacity: 1 }}
-      exit={{ opacity: 0 }}
-      transition={{ duration: 0.15 }}
-    >
-      <motion.div
-        role="dialog"
-        aria-label={initial ? 'Edit Exercise' : 'Add Exercise'}
-        className="w-full max-w-[420px] max-h-[90%] overflow-y-auto bg-card border border-border-elevated rounded-xl p-5 shadow-modal"
-        initial={{ opacity: 0, scale: 0.95, y: 8 }}
-        animate={{ opacity: 1, scale: 1, y: 0 }}
-        exit={{ opacity: 0, scale: 0.95, y: 8 }}
-        transition={{ duration: 0.2, ease: [0.4, 0, 0.2, 1] }}
-      >
+    <ModalSheet title={initial ? 'Edit Exercise' : 'Add Exercise'} onClose={onClose} busy={saving}>
+      <div className="w-full max-w-[420px] max-h-full overflow-y-auto bg-card border border-border-elevated rounded-xl p-5 pb-[calc(20px+env(safe-area-inset-bottom))] shadow-modal">
         <div className="flex justify-between items-center mb-4">
           <div className="text-[18px] font-bold text-accent">
             {initial ? 'Edit Exercise' : 'Add Exercise'}
@@ -183,23 +168,29 @@ export function ExerciseEditor({ initial, onSave, onClose }: ExerciseEditorProps
           /* Standard sets/reps/weight */
           <div className="grid grid-cols-3 gap-2 mb-3">
             <div>
-              <label className="text-[17px] text-muted block mb-1">Sets</label>
+              <label htmlFor="exercise-sets" className="text-[17px] text-muted block mb-1">Sets</label>
               <input
+                id="exercise-sets"
                 type="text"
-                inputMode="decimal"
-                value={data.sets}
-                onChange={(e) => setData({ ...data, sets: parseInt(e.target.value) || 0 })}
+                inputMode="numeric"
+                value={setsText ?? String(data.sets)}
+                onChange={(e) => {
+                  if (/^\d*$/.test(e.target.value)) setSetsText(e.target.value)
+                }}
                 onFocus={(e) => e.currentTarget.select()}
                 className="w-full bg-bg border border-border-elevated rounded-lg text-bright p-2 text-[18px] font-mono focus:border-accent outline-none"
               />
             </div>
             <div>
-              <label className="text-[17px] text-muted block mb-1">Reps</label>
+              <label htmlFor="exercise-reps" className="text-[17px] text-muted block mb-1">Reps</label>
               <input
+                id="exercise-reps"
                 type="text"
-                inputMode="decimal"
-                value={data.reps}
-                onChange={(e) => setData({ ...data, reps: parseInt(e.target.value) || 0 })}
+                inputMode="numeric"
+                value={repsText ?? String(data.reps)}
+                onChange={(e) => {
+                  if (/^\d*$/.test(e.target.value)) setRepsText(e.target.value)
+                }}
                 onFocus={(e) => e.currentTarget.select()}
                 className="w-full bg-bg border border-border-elevated rounded-lg text-bright p-2 text-[18px] font-mono focus:border-accent outline-none"
               />
@@ -221,8 +212,9 @@ export function ExerciseEditor({ initial, onSave, onClose }: ExerciseEditorProps
 
         {/* Note */}
         <div className="mb-4">
-          <label className="text-[17px] text-muted block mb-1">Note (optional)</label>
+          <label htmlFor="exercise-note" className="text-[17px] text-muted block mb-1">Note (optional)</label>
           <input
+            id="exercise-note"
             type="text"
             value={data.note}
             onChange={(e) => setData({ ...data, note: e.target.value })}
@@ -251,7 +243,7 @@ export function ExerciseEditor({ initial, onSave, onClose }: ExerciseEditorProps
             Cancel
           </button>
         </div>
-      </motion.div>
-    </motion.div>
+      </div>
+    </ModalSheet>
   )
 }

@@ -9,6 +9,26 @@ function deferred<T>() {
 }
 
 describe('workout session persistence', () => {
+  it('unlocks an erased draft and deletes its original ID after earlier writes finish', async () => {
+    const gate = deferred<void>()
+    const save = vi.fn().mockReturnValueOnce(gate.promise).mockResolvedValue(undefined)
+    const session = createWorkoutSession(async () => ({ id: 'workout', logs: {} }), save)
+    await session.load()
+    session.edit('lift', 0, 'reps', '')
+    expect(save).not.toHaveBeenCalled()
+    session.edit('lift', 0, 'weight', '0')
+    const id = session.getSnapshot().logs.lift_0.id
+    session.edit('lift', 0, 'reps', '8')
+    session.edit('lift', 0, 'reps', '')
+    expect(session.getSnapshot().logs.lift_0).toMatchObject({ weight: 0, reps: null })
+    session.edit('lift', 0, 'weight', '')
+    expect(session.getSnapshot().logs).toEqual({})
+    gate.resolve()
+    await session.flush()
+    expect(save.mock.calls.map(([, row, remove]) => [row.id, remove]))
+      .toEqual([[id, false], [id, false], [id, false], [id, true]])
+  })
+
   it('disposes before database replacement, waits for in-flight writes and drops failed/queued snapshots', async () => {
     const gate = deferred<void>()
     const save = vi.fn().mockReturnValueOnce(gate.promise).mockResolvedValue(undefined)
