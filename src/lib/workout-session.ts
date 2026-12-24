@@ -11,11 +11,13 @@ export interface SetLogState {
 }
 
 interface LoadedSession {
+  athleticWarmups?: 2 | 3 | null
   id: string
   logs: Record<string, SetLogState>
 }
 
 interface SessionSnapshot {
+  athleticWarmups?: 2 | 3 | null
   id: string | null
   logs: Record<string, SetLogState>
   loading: boolean
@@ -26,11 +28,11 @@ interface SessionSnapshot {
 // Independent of React lifetime: queued immutable rows never read a later session's refs.
 export function createWorkoutSession(
   read: () => Promise<LoadedSession>,
-  write: (workoutId: string, row: Readonly<SetLogState>, remove: boolean) => Promise<unknown>,
+  write: (workoutId: string, row: Readonly<SetLogState>, remove: boolean, loggedAt: number) => Promise<unknown>,
 ) {
   let state: SessionSnapshot = { id: null, logs: {}, loading: true, saving: false, error: null }
   const listeners = new Set<() => void>()
-  const queue: Array<{ workoutId: string; row: Readonly<SetLogState>; remove: boolean }> = []
+  const queue: Array<{ workoutId: string; row: Readonly<SetLogState>; remove: boolean; loggedAt: number }> = []
   let running: Promise<void> | null = null
   let generation = 0
   let loadFailed = false
@@ -50,7 +52,7 @@ export function createWorkoutSession(
       try {
         while (queue.length && !disposed) {
           const next = queue[0]
-          await write(next.workoutId, next.row, next.remove)
+          await write(next.workoutId, next.row, next.remove, next.loggedAt)
           queue.shift()
         }
       } catch (error) {
@@ -96,7 +98,7 @@ export function createWorkoutSession(
     const logs = { ...state.logs }
     if (remove) delete logs[`${row.exerciseId}_${row.setIndex}`]
     else logs[`${row.exerciseId}_${row.setIndex}`] = row
-    queue.push({ workoutId: state.id, row: Object.freeze({ ...row }), remove })
+    queue.push({ workoutId: state.id, row: Object.freeze({ ...row }), remove, loggedAt: Date.now() })
     publish({ logs })
     void drain()
   }

@@ -3,6 +3,7 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { v4 as uuid } from 'uuid'
 import { withTransaction } from '../../lib/db'
 import { validateWeight } from '../../lib/calc'
+import { displayWeight, storedWeight, useWeightUnit } from '../../lib/units'
 import { advanceBlock, rollbackBlock } from '../../lib/blocks'
 import { ConfirmModal } from '../ui/ConfirmModal'
 import type { ExerciseWithWave } from '../../types/program'
@@ -36,6 +37,7 @@ export function WorkoutControls({
   busy,
   runAction,
 }: WorkoutControlsProps) {
+  const unit = useWeightUnit()
   const [expanded, setExpanded] = useState(false)
   const [editingId, setEditingId] = useState<string | null>(null)
   const [editValue, setEditValue] = useState('')
@@ -44,22 +46,23 @@ export function WorkoutControls({
 
   const handleSaveMax = useCallback(
     (exerciseId: string) => runAction(async () => {
-      const raw = parseFloat(editValue)
-      const val = validateWeight(raw)
-      if (val === null || val <= 0) {
+      const input = Number(editValue.replace(',', '.'))
+      const raw = storedWeight(input, unit)
+      if (raw <= 0 || validateWeight(raw) !== raw) throw new Error(`Invalid training max in ${unit}.`)
+      if (input === displayWeight(getEffectiveMax(exerciseId), unit)) {
         setEditingId(null)
         return
       }
       await withTransaction(async (db) => {
         await db.execute(
           `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, ?, 'manual')`,
-          [uuid(), exerciseId, val, blockNum],
+          [uuid(), exerciseId, raw, blockNum],
         )
       })
       setEditingId(null)
       await onAdvance()
     }),
-    [editValue, blockNum, onAdvance, runAction],
+    [editValue, blockNum, onAdvance, runAction, unit, getEffectiveMax],
   )
 
   const handleAdvanceWeek = useCallback(() => runAction(async () => {
@@ -151,6 +154,7 @@ export function WorkoutControls({
                               type="text"
                               disabled={busy}
                               inputMode="decimal"
+                              aria-label={`Training max in ${unit}`}
                               value={editValue}
                               onChange={(e) => setEditValue(e.target.value)}
                               onFocus={(e) => e.currentTarget.select()}
@@ -172,10 +176,10 @@ export function WorkoutControls({
                         ) : (
                           <button
                             disabled={busy}
-                            onClick={() => { setEditingId(ex.id); setEditValue(String(mx)) }}
+                            onClick={() => { setEditingId(ex.id); setEditValue(String(displayWeight(mx, unit))) }}
                             className="bg-transparent border border-border-elevated rounded text-accent px-2 py-1 min-h-[40px] text-[15px] cursor-pointer font-mono"
                           >
-                            {mx} lb
+                            {displayWeight(mx, unit)} {unit}
                           </button>
                         )}
                       </div>
@@ -208,7 +212,7 @@ export function WorkoutControls({
               {showBlockConfirm && (
                 <ConfirmModal
                   title="Start New Block?"
-                  message={athletic ? 'Start the next block with your current training maxes?' : 'This will advance to the next training block and auto-calculate new training maxes from your Week 3 logs.'}
+                  message={athletic ? 'Start the next block with your current training maxes?' : 'Start the next block using the training max strategy selected in Settings?'}
                   detail={athletic ? 'Edit individual maxes in the new block when ready.' : 'TM increases are capped at 20% per block for safety.'}
                   confirmLabel="Start New Block"
                   loading={busy}

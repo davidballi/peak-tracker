@@ -2,6 +2,7 @@ import { useState, useRef } from 'react'
 import { AnimatePresence, Reorder } from 'framer-motion'
 import type { GeneratedProgram } from '../../lib/program-generator'
 import { CATEGORY_CONFIG } from '../../lib/constants'
+import { useWeightUnit } from '../../lib/units'
 import { ExerciseEditor, type ExerciseFormData } from '../programs/ExerciseEditor'
 import type { ExerciseCategory } from '../../types/program'
 import { exerciseToFormData, formDataToExercise, exerciseSummary, tagExercises, type TaggedExercise } from './review-step-utils'
@@ -13,6 +14,7 @@ interface ReviewStepProps {
 }
 
 export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
+  const unit = useWeightUnit()
   const [activeDayIndex, setActiveDayIndex] = useState(0)
   const [editingIndex, setEditingIndex] = useState<number | null>(null)
   const [isAdding, setIsAdding] = useState(false)
@@ -66,7 +68,7 @@ export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
 
   function handleEditSave(formData: ExerciseFormData) {
     if (editingIndex === null) return
-    const updated = formDataToExercise(formData)
+    const updated = formDataToExercise(formData, activeDay.exercises[editingIndex].key)
     uidMapRef.current.set(activeDayIndex, activeTagged.map((entry, index) =>
       index === editingIndex ? { ...entry, exercise: updated } : entry,
     ))
@@ -257,7 +259,7 @@ export function ReviewStep({ program, onUpdate, onConfirm }: ReviewStepProps) {
                   )}
                 </div>
                 <div className="text-[14px] text-muted mt-0.5">
-                  {exerciseSummary(ex)}
+                  {exerciseSummary(ex, unit)}
                 </div>
               </div>
               {/* Delete button */}

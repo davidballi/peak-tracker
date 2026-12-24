@@ -1,6 +1,7 @@
 import { useEffect, useState, useMemo, useRef } from 'react'
 import { preferredHistoryExercise } from '../../lib/history-stats'
 import { getDb } from '../../lib/db'
+import { findMainLiftExerciseId, loadHistoryExercises, type HistoryExercise } from '../../lib/main-lifts'
 import { useHistory } from '../../hooks/useHistory'
 import { useBodyWeight } from '../../hooks/useBodyWeight'
 import { MAIN_LIFTS } from '../../lib/constants'
@@ -16,20 +17,6 @@ import { LineChart, Line, XAxis, YAxis, ResponsiveContainer } from 'recharts'
 interface HistoryViewProps {
   programId: string
   sourceTemplateId?: string | null
-}
-
-interface ExRow {
-  id: string
-  name: string
-  exercise_key: string
-  last_logged: string
-}
-
-interface HistoryExercise {
-  id: string
-  name: string
-  exerciseKey: string
-  lastLogged: string
 }
 
 export function HistoryView({ programId, sourceTemplateId }: HistoryViewProps) {
@@ -74,24 +61,8 @@ export function HistoryView({ programId, sourceTemplateId }: HistoryViewProps) {
     async function load() {
       try {
         const db = await getDb()
-        const rows = await db.select<ExRow[]>(
-          `SELECT e.id, e.name, e.exercise_key,
-                  COALESCE(MAX(sl.logged_at), '') AS last_logged
-           FROM exercises e
-           JOIN days d ON e.day_id = d.id
-           LEFT JOIN set_logs sl ON sl.exercise_id = e.id
-           WHERE d.program_id = ?
-           GROUP BY e.id, e.name, e.exercise_key, d.day_index, e.exercise_index
-           ORDER BY d.day_index, e.exercise_index`,
-          [programId],
-        )
+        const options = await loadHistoryExercises(db, programId)
         if (cancelled) return
-        const options = rows.map((r) => ({
-          id: r.id,
-          name: r.name,
-          exerciseKey: r.exercise_key,
-          lastLogged: r.last_logged,
-        }))
         setExercises(options)
         const id = preferredHistoryExercise(options, selection.current)
         selection.current = id
@@ -116,18 +87,10 @@ export function HistoryView({ programId, sourceTemplateId }: HistoryViewProps) {
     return mainLift?.color ?? '#f5a623'
   }, [selectedExerciseId, exercises])
 
-  // Main lift shortcuts: match by exercise_key first (resilient to renames like
-  // OHP → Overhead Press), then by display name. Among multiple matches, pick
-  // the one with the most recent log so duplicates from imports don't win.
-  const mainLiftExercises = useMemo(() => {
-    return MAIN_LIFTS.map((ml) => {
-      const keyed = exercises.filter((e) => e.exerciseKey === ml.id)
-      const matches = keyed.length ? keyed : exercises.filter((e) => e.name === ml.name)
-      if (matches.length === 0) return { ...ml, exerciseId: null }
-      const best = matches.slice().sort((a, b) => b.lastLogged.localeCompare(a.lastLogged))[0]
-      return { ...ml, exerciseId: best.id }
-    }).filter((ml) => ml.exerciseId !== null)
-  }, [exercises])
+  const mainLiftExercises = useMemo(() => MAIN_LIFTS.map((lift) => ({
+    ...lift,
+    exerciseId: findMainLiftExerciseId(exercises, lift),
+  })).filter((lift) => lift.exerciseId !== null), [exercises])
 
   return (
     <div className="px-4 py-4">

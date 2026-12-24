@@ -4,16 +4,15 @@
  * This is a local dev tool, not user-facing code.
  *
  * Usage: node scripts/parse-workout-notes.mjs
- * Output: public/workout-history.json
+ * Output: private local file under ~/Library/Application Support/Forge
  */
 
 import { execFileSync } from 'child_process'
 import { writeFileSync, mkdirSync, existsSync } from 'fs'
-import { resolve, dirname } from 'path'
-import { fileURLToPath } from 'url'
+import { resolve } from 'path'
+import { homedir } from 'os'
 
-const __dirname = dirname(fileURLToPath(import.meta.url))
-const OUT_DIR = resolve(__dirname, '..', 'public')
+const OUT_DIR = resolve(homedir(), 'Library', 'Application Support', 'Forge')
 const OUT_PATH = resolve(OUT_DIR, 'workout-history.json')
 
 // ════════════════════════════════════════════
@@ -569,6 +568,6 @@ for (const name of Array.from(exerciseNames).sort()) {
   console.log(`  ${name}: ${count} sets`)
 }
 
-if (!existsSync(OUT_DIR)) mkdirSync(OUT_DIR, { recursive: true })
-writeFileSync(OUT_PATH, JSON.stringify(allWorkouts, null, 2))
+if (!existsSync(OUT_DIR)) mkdirSync(OUT_DIR, { recursive: true, mode: 0o700 })
+writeFileSync(OUT_PATH, JSON.stringify(allWorkouts, null, 2), { mode: 0o600 })
 console.log(`\nWrote ${OUT_PATH}`)

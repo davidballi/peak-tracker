@@ -114,16 +114,18 @@ describe('formDataToExercise', () => {
 })
 
 describe('exerciseSummary', () => {
-  it('formats wave exercise as "Wave · TM: {baseMax}"', () => {
-    expect(exerciseSummary(waveExercise)).toBe('Wave \u00b7 TM: 370')
+  it('labels wave training maxes and converts weights for metric review', () => {
+    expect(exerciseSummary(waveExercise, 'lb')).toBe('Wave · TM: 370 lb')
+    expect(exerciseSummary(waveExercise, 'kg')).toBe('Wave · TM: 167.83 kg')
+    expect(exerciseSummary(nonWaveExercise, 'kg')).toBe('3×10 @ 29.48 kg')
   })
 
   it('formats non-wave with weight as "{sets}×{reps} @ {weight} lb"', () => {
-    expect(exerciseSummary(nonWaveExercise)).toBe('3\u00d710 @ 65 lb')
+    expect(exerciseSummary(nonWaveExercise, 'lb')).toBe('3\u00d710 @ 65 lb')
   })
 
   it('formats bodyweight as "{sets}×{reps}" (no weight)', () => {
-    expect(exerciseSummary(bodyweightExercise)).toBe('3\u00d710')
+    expect(exerciseSummary(bodyweightExercise, 'kg')).toBe('3\u00d710')
   })
 })
 

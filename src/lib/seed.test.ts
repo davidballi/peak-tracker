@@ -153,6 +153,33 @@ describe('SQLite migration regressions', () => {
 })
 
 describe('SQLite transaction contract', () => {
+  it.each([0, -1, Number.NaN, Infinity])('rejects a custom wave max of %s without replacing the active program', async (baseMax) => {
+    fixture()
+    const program: GeneratedProgram = {
+      name: 'Custom',
+      days: [{
+        name: 'Day', subtitle: '', focus: '',
+        exercises: [{ name: 'Squat', key: 'squat', category: 'absolute', isWave: true, baseMax, sets: 0, reps: 0, defaultWeight: 0, note: '' }],
+      }],
+    }
+    await expect(createProgramFromBuilder(program)).rejects.toThrow(/training max/i)
+    expect(rows('SELECT id, is_active FROM programs')).toEqual([{ id: 'p', is_active: 1 }])
+  })
+
+  it.each([
+    'DELETE FROM wave_config_templates',
+    'UPDATE wave_config_templates SET base_max = 0',
+    'DELETE FROM wave_week_set_templates',
+    'UPDATE wave_week_set_templates SET percentage = 0',
+    'UPDATE wave_warmup_templates SET reps = -1',
+  ])('rejects a broken wave template before activation: %s', async (damage) => {
+    await seedIfNeeded()
+    state.sqlite.exec(`INSERT INTO programs (id, name, is_active) VALUES ('original', 'Original', 1); ${damage}`)
+    await expect(forkTemplate('peak-strength-v1')).rejects.toThrow(/wave|training max/i)
+    expect(rows('SELECT id, is_active FROM programs')).toEqual([{ id: 'original', is_active: 1 }])
+    expect(rows('SELECT * FROM days')).toEqual([])
+  })
+
   it('adds Athletic on upgrade and forks separate movements with four initial maxes', async () => {
     fixture()
     await seedIfNeeded()

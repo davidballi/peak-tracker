@@ -1,28 +1,21 @@
-import { describe, it, expect, vi } from 'vitest'
+import { describe, it, expect } from 'vitest'
 import { findMainLiftExerciseId } from './main-lifts'
 
 const BENCH = { id: 'bench', name: 'Bench Press' }
 
 describe('findMainLiftExerciseId', () => {
-  it('returns the matched exercise id', async () => {
-    const select = vi.fn(async () => [{ id: 'ex-1', last_logged: '2026-06-01' }])
-    const id = await findMainLiftExerciseId({ select }, 'prog-1', BENCH)
-    expect(id).toBe('ex-1')
+  const named = { id: 'legacy', exerciseKey: 'custom', name: 'Bench Press', lastLogged: '2026-09-01' }
+  const keyed = { id: 'renamed', exerciseKey: 'bench', name: 'Competition bench', lastLogged: '2026-06-01' }
+
+  it('uses the latest key match even when a name-only match was logged more recently', () => {
+    const old = { ...keyed, id: 'old', lastLogged: '2026-02-01' }
+    expect(findMainLiftExerciseId([named, old, keyed], BENCH)).toBe('renamed')
+    expect(findMainLiftExerciseId([keyed, old, named], BENCH)).toBe('renamed')
   })
 
-  it('returns null when no exercise matches', async () => {
-    const select = vi.fn(async () => [])
-    const id = await findMainLiftExerciseId({ select }, 'prog-1', BENCH)
-    expect(id).toBeNull()
-  })
-
-  it('matches by exercise_key first with name fallback, preferring recently logged', async () => {
-    const select = vi.fn(async () => [{ id: 'ex-1', last_logged: '' }])
-    await findMainLiftExerciseId({ select }, 'prog-1', BENCH)
-
-    const [sql, params] = select.mock.calls[0] as unknown as [string, unknown[]]
-    expect(sql).toContain('e.exercise_key = ? OR e.name = ?')
-    expect(sql).toContain('ORDER BY last_logged DESC')
-    expect(params).toEqual(['prog-1', 'bench', 'Bench Press'])
+  it('falls back to the latest name match only when no key matches', () => {
+    const old = { ...named, id: 'old', lastLogged: '' }
+    expect(findMainLiftExerciseId([old, named], BENCH)).toBe('legacy')
+    expect(findMainLiftExerciseId([keyed], { id: 'ohp', name: 'OHP' })).toBeNull()
   })
 })

@@ -3,12 +3,13 @@ import { motion, AnimatePresence } from 'framer-motion'
 import { useSettings } from '../../hooks/useSettings'
 import { useBodyWeight } from '../../hooks/useBodyWeight'
 import { ConfirmModal } from '../ui/ConfirmModal'
-import { getDb } from '../../lib/db'
+import { displayWeight, storedWeight } from '../../lib/units'
 import { buildCsvString, buildJsonBackup, shareFile } from '../../lib/export'
-import type { UnitSystem, Theme, TmRule } from '../../store/settingsStore'
+import type { SettingsKey, UnitSystem, Theme, TmRule } from '../../store/settingsStore'
 
 interface SettingsPageProps {
   onClose: () => void
+  onReset: () => Promise<void>
   programId: string
 }
 
@@ -68,7 +69,8 @@ function SegmentedControl<T extends string>({
         <button
           key={opt.value}
           onClick={() => onChange(opt.value)}
-          className={`px-3 py-1.5 text-[15px] font-medium min-w-[48px] border-none cursor-pointer ${
+          aria-pressed={value === opt.value}
+          className={`px-3 py-1.5 text-[15px] font-medium min-w-[48px] min-h-[44px] border-none cursor-pointer active:opacity-80 ${
             value === opt.value
               ? 'bg-accent text-bg'
               : 'bg-transparent text-muted'
@@ -110,75 +112,163 @@ function Toggle({
   )
 }
 
-// ── Main component ───────────────────────────────────────────────────────────
+function NumberSetting({
+  label,
+  value,
+  unit,
+  onSave,
+  last = false,
+}: {
+  label: string
+  value: number
+  unit: UnitSystem | '%'
+  onSave: (value: number) => void
+  last?: boolean
+}) {
+  const [draft, setDraft] = useState<string | null>(null)
+  const [error, setError] = useState('')
 
-export function SettingsPage({ onClose, programId }: SettingsPageProps) {
-  const hapticsLabelId = useId()
-  const autoAdvanceLabelId = useId()
-  const { settings, setSetting } = useSettings()
-  const { history: bwHistory, logWeight } = useBodyWeight()
-  const [showResetConfirm, setShowResetConfirm] = useState(false)
-  const [exportingCsv, setExportingCsv] = useState(false)
-  const [exportingJson, setExportingJson] = useState(false)
-  const [showBwLog, setShowBwLog] = useState(false)
-  const [bwLogValue, setBwLogValue] = useState('')
-  const [editingBarWeight, setEditingBarWeight] = useState(false)
-  const [barValue, setBarValue] = useState('')
-  const [editingIncrement, setEditingIncrement] = useState(false)
-  const [incrementValue, setIncrementValue] = useState('')
-
-  const unitLabel = settings.unitSystem === 'lb' ? 'lb' : 'kg'
-
-  function displayWeight(lbValue: number): string {
-    if (settings.unitSystem === 'kg') {
-      return String(Math.round(lbValue * 0.453592 * 10) / 10)
+  function save() {
+    const next = Number(draft?.trim().replace(',', '.'))
+    if (!Number.isFinite(next) || next <= 0 || (unit === '%' && next > 20)) {
+      setError(unit === '%' ? 'Enter a percentage above 0 and up to 20%.' : 'Enter a positive weight.')
+      return
     }
-    return String(lbValue)
+    // Accepting a rounded kg display must not change the original lb value.
+    if (next !== value) onSave(next)
+    setDraft(null)
   }
 
-  function parseInputAsLb(input: string): number {
-    const num = parseFloat(input)
-    if (!Number.isFinite(num) || num < 0) return 0
-    if (settings.unitSystem === 'kg') return Math.round(num / 0.453592)
-    return num
+  return (
+    <SettingRow label={label} last={last}>
+      {draft === null ? (
+        <button
+          onClick={() => { setDraft(String(value)); setError('') }}
+          className="bg-transparent border border-border-elevated rounded text-accent px-2.5 py-1.5 min-w-[44px] min-h-[44px] text-[16px] cursor-pointer font-mono active:border-accent"
+        >
+          {value}{unit === '%' ? '%' : ` ${unit}`}
+        </button>
+      ) : (
+        <div className="max-w-[175px]">
+          <div className="flex items-center gap-1">
+            <input
+              type="text"
+              inputMode="decimal"
+              aria-label={`${label} (${unit})`}
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              onFocus={(e) => e.currentTarget.select()}
+              className="min-w-0 w-[80px] min-h-[44px] bg-bg border border-border-elevated rounded text-accent px-1.5 py-1.5 text-[16px] font-mono"
+              autoFocus
+              onKeyDown={(e) => {
+                if (e.key === 'Enter') save()
+                if (e.key === 'Escape') setDraft(null)
+              }}
+            />
+            <span className="text-muted">{unit}</span>
+            <button
+              onClick={save}
+              className="bg-success border-none rounded text-white px-3 py-1.5 min-h-[44px] text-[15px] cursor-pointer active:opacity-80"
+            >
+              Done
+            </button>
+          </div>
+          {error && <div role="alert" className="pt-1 text-danger text-sm">{error}</div>}
+        </div>
+      )}
+    </SettingRow>
+  )
+}
+
+function errorMessage(error: unknown, action: string) {
+  const detail = error instanceof Error || error instanceof DOMException ? error.message : typeof error === 'string' ? error : ''
+  return detail ? `${action}: ${detail}` : `${action}. Please try again.`
+}
+
+const ALL_PLATES = [45, 35, 25, 10, 5, 2.5]
+
+const TM_RULES = {
+  e1rm: 'Use the best completed Week 3 estimated max if it beats your training max. Otherwise add one rounding step.',
+  fixed: 'Add the same weight to each training max for the next block.',
+  percent: 'Increase each training max by the selected percentage for the next block.',
+}
+
+// ── Main component ───────────────────────────────────────────────────────────
+
+export function SettingsPage({ onClose, onReset, programId }: SettingsPageProps) {
+  const hapticsLabelId = useId()
+  const autoAdvanceLabelId = useId()
+  const { settings, setSetting: persistSetting, saveError } = useSettings()
+  const { history: bwHistory, logWeight } = useBodyWeight()
+  const [settingError, setSettingError] = useState('')
+  const [showResetConfirm, setShowResetConfirm] = useState(false)
+  const [resetting, setResetting] = useState(false)
+  const [resetError, setResetError] = useState('')
+  const [exporting, setExporting] = useState<'CSV' | 'JSON' | null>(null)
+  const [exportError, setExportError] = useState('')
+  const [showBwLog, setShowBwLog] = useState(false)
+  const [bwLogValue, setBwLogValue] = useState('')
+  const [loggingWeight, setLoggingWeight] = useState(false)
+  const [weightError, setWeightError] = useState('')
+  const unit = settings.unitSystem
+  const roundingStep = unit === 'kg' ? `${displayWeight(5, unit)} kg (5 lb)` : '5 lb'
+
+  async function setSetting(key: SettingsKey, value: string) {
+    setSettingError('')
+    try {
+      await persistSetting(key, value)
+    } catch (error) {
+      setSettingError(errorMessage(error, 'Could not save settings'))
+    }
+  }
+
+  async function handleLogWeight() {
+    const value = Number(bwLogValue.trim().replace(',', '.'))
+    if (!Number.isFinite(value) || value <= 0) {
+      setWeightError('Enter a positive body weight.')
+      return
+    }
+    setLoggingWeight(true)
+    setWeightError('')
+    try {
+      await logWeight(value, unit)
+      setShowBwLog(false)
+    } catch (error) {
+      setWeightError(errorMessage(error, 'Could not save body weight'))
+    } finally {
+      setLoggingWeight(false)
+    }
   }
 
   async function handleReset() {
-    const db = await getDb()
-    await db.execute(`DELETE FROM set_logs`)
-    await db.execute(`DELETE FROM workout_logs`)
-    await db.execute(`DELETE FROM training_maxes`)
-    await db.execute(`DELETE FROM exercise_notes`)
-    await db.execute(`DELETE FROM user_settings`)
-    setShowResetConfirm(false)
-    window.location.reload()
-  }
-
-  async function handleExportCsv() {
-    setExportingCsv(true)
+    setResetting(true)
+    setResetError('')
     try {
-      const csv = await buildCsvString(programId)
-      const date = new Date().toISOString().split('T')[0]
-      await shareFile(csv, `forge-export-${date}.csv`, 'text/csv')
-    } catch {
-      // User cancelled share sheet
+      await onReset()
+      setShowResetConfirm(false)
+    } catch (error) {
+      setResetError(errorMessage(error, 'Could not reset data'))
+    } finally {
+      setResetting(false)
     }
-    setExportingCsv(false)
   }
 
-  async function handleExportJson() {
-    setExportingJson(true)
+  async function handleExport(format: 'CSV' | 'JSON') {
+    setExporting(format)
+    setExportError('')
     try {
-      const json = await buildJsonBackup(programId)
       const date = new Date().toISOString().split('T')[0]
-      await shareFile(json, `forge-backup-${date}.json`, 'application/json')
-    } catch {
-      // User cancelled share sheet
+      if (format === 'CSV') {
+        await shareFile(await buildCsvString(programId), `forge-export-${date}.csv`, 'text/csv')
+      } else {
+        await shareFile(await buildJsonBackup(programId), `forge-backup-${date}.json`, 'application/json')
+      }
+    } catch (error) {
+      setExportError(errorMessage(error, `${format} export failed`))
+    } finally {
+      setExporting(null)
     }
-    setExportingJson(false)
   }
-
-  const ALL_PLATES = [45, 35, 25, 10, 5, 2.5]
 
   function togglePlate(plate: number) {
     const current = settings.availablePlates
@@ -200,7 +290,8 @@ export function SettingsPage({ onClose, programId }: SettingsPageProps) {
       <div className="flex justify-between items-center px-4 py-3 border-b border-border-elevated">
         <button
           onClick={onClose}
-          className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-transparent border-none text-muted cursor-pointer"
+          aria-label="Close settings"
+          className="min-w-[44px] min-h-[44px] flex items-center justify-center bg-transparent border-none text-muted cursor-pointer active:text-accent"
         >
           <svg className="w-6 h-6" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round"><path d="M19 12H5"/><path d="M12 19l-7-7 7-7"/></svg>
         </button>
@@ -208,6 +299,9 @@ export function SettingsPage({ onClose, programId }: SettingsPageProps) {
         <div className="w-[44px]" />
       </div>
 
+      {(settingError || saveError) && (
+        <div role="alert" className="px-4 py-2 text-danger">{settingError || saveError}</div>
+      )}
       <div className="flex-1 overflow-y-auto pb-[calc(32px+env(safe-area-inset-bottom))]">
 
         {/* ── UNITS ─────────────────────────────────────────── */}
@@ -226,12 +320,13 @@ export function SettingsPage({ onClose, programId }: SettingsPageProps) {
           <SettingRow label="Body Weight" last>
             <button
               onClick={() => {
-                setBwLogValue(settings.bodyWeight > 0 ? displayWeight(settings.bodyWeight) : '')
+                setBwLogValue(settings.bodyWeight > 0 ? String(displayWeight(settings.bodyWeight, unit)) : '')
+                setWeightError('')
                 setShowBwLog(true)
               }}
-              className="bg-transparent border border-border-elevated rounded text-accent px-2.5 py-1.5 min-h-[44px] text-[16px] cursor-pointer font-mono"
+              className="bg-transparent border border-border-elevated rounded text-accent px-2.5 py-1.5 min-h-[44px] text-[16px] cursor-pointer font-mono active:border-accent"
             >
-              {settings.bodyWeight > 0 ? `${displayWeight(settings.bodyWeight)} ${unitLabel}` : 'Not set'}
+              {settings.bodyWeight > 0 ? `${displayWeight(settings.bodyWeight, unit)} ${unit}` : 'Not set'}
             </button>
           </SettingRow>
         </SectionCard>
@@ -239,7 +334,7 @@ export function SettingsPage({ onClose, programId }: SettingsPageProps) {
         {/* ── PROGRESSION ───────────────────────────────────── */}
         <SectionHeader title="Progression" />
         <SectionCard>
-          <SettingRow label="TM Strategy" last={settings.tmRuleDefault !== 'fixed'}>
+          <SettingRow label="TM Strategy" last={settings.tmRuleDefault === 'e1rm'}>
             <SegmentedControl
               options={[
                 { label: 'e1RM', value: 'e1rm' as TmRule },
@@ -251,103 +346,55 @@ export function SettingsPage({ onClose, programId }: SettingsPageProps) {
             />
           </SettingRow>
           {settings.tmRuleDefault === 'fixed' && (
-            <SettingRow label="Default Increment" last>
-              {editingIncrement ? (
-                <div className="flex gap-1">
-                  <input
-                    type="text"
-                    inputMode="decimal"
-                    value={incrementValue}
-                    onChange={(e) => setIncrementValue(e.target.value)}
-                    onFocus={(e) => e.currentTarget.select()}
-                    className="w-[60px] bg-bg border border-border-elevated rounded text-accent px-1.5 py-1.5 text-[16px] font-mono"
-                    autoFocus
-                    onKeyDown={(e) => {
-                      if (e.key === 'Enter') {
-                        const v = parseFloat(incrementValue)
-                        if (Number.isFinite(v) && v > 0) setSetting('tm_increment_default', String(v))
-                        setEditingIncrement(false)
-                      }
-                      if (e.key === 'Escape') setEditingIncrement(false)
-                    }}
-                  />
-                  <button
-                    onClick={() => {
-                      const v = parseFloat(incrementValue)
-                      if (Number.isFinite(v) && v > 0) setSetting('tm_increment_default', String(v))
-                      setEditingIncrement(false)
-                    }}
-                    className="bg-success border-none rounded text-white px-3 py-1.5 min-h-[44px] text-[15px] cursor-pointer"
-                  >
-                    Done
-                  </button>
-                </div>
-              ) : (
-                <button
-                  onClick={() => { setIncrementValue(String(settings.tmIncrementDefault)); setEditingIncrement(true) }}
-                  className="bg-transparent border border-border-elevated rounded text-accent px-2.5 py-1.5 min-h-[44px] text-[16px] cursor-pointer font-mono"
-                >
-                  {settings.tmIncrementDefault} {unitLabel}
-                </button>
-              )}
-            </SettingRow>
+            <NumberSetting
+              key={unit}
+              label="Default Increment"
+              value={displayWeight(settings.tmIncrementDefault, unit)}
+              unit={unit}
+              onSave={(value) => setSetting('tm_increment_default', String(storedWeight(value, unit)))}
+              last
+            />
           )}
+          {settings.tmRuleDefault === 'percent' && (
+            <NumberSetting
+              label="Default Increase"
+              value={settings.tmPercentDefault}
+              unit="%"
+              onSave={(value) => setSetting('tm_percent_default', String(value))}
+              last
+            />
+          )}
+          <div className="px-4 pb-3 text-sm text-muted space-y-2">
+            <p>{TM_RULES[settings.tmRuleDefault]}</p>
+            <p>New block training maxes round to the nearest {roundingStep}, never decrease and increase by at most 20%.</p>
+            <p>5/3/1 Athletic always carries maxes forward unchanged. Adjust them manually.</p>
+          </div>
         </SectionCard>
 
         {/* ── PLATE CALCULATOR ──────────────────────────────── */}
         <SectionHeader title="Plate Calculator" />
         <SectionCard>
-          <SettingRow label="Bar Weight">
-            {editingBarWeight ? (
-              <div className="flex gap-1">
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  value={barValue}
-                  onChange={(e) => setBarValue(e.target.value)}
-                  onFocus={(e) => e.currentTarget.select()}
-                  className="w-[60px] bg-bg border border-border-elevated rounded text-accent px-1.5 py-1.5 text-[16px] font-mono"
-                  autoFocus
-                  onKeyDown={(e) => {
-                    if (e.key === 'Enter') {
-                      setSetting('bar_weight', String(parseInputAsLb(barValue)))
-                      setEditingBarWeight(false)
-                    }
-                    if (e.key === 'Escape') setEditingBarWeight(false)
-                  }}
-                />
-                <button
-                  onClick={() => {
-                    setSetting('bar_weight', String(parseInputAsLb(barValue)))
-                    setEditingBarWeight(false)
-                  }}
-                  className="bg-success border-none rounded text-white px-3 py-1.5 min-h-[44px] text-[15px] cursor-pointer"
-                >
-                  Done
-                </button>
-              </div>
-            ) : (
-              <button
-                onClick={() => { setBarValue(displayWeight(settings.barWeight)); setEditingBarWeight(true) }}
-                className="bg-transparent border border-border-elevated rounded text-accent px-2.5 py-1.5 min-h-[44px] text-[16px] cursor-pointer font-mono"
-              >
-                {displayWeight(settings.barWeight)} {unitLabel}
-              </button>
-            )}
-          </SettingRow>
+          <NumberSetting
+            key={unit}
+            label="Bar Weight"
+            value={displayWeight(settings.barWeight, unit)}
+            unit={unit}
+            onSave={(value) => setSetting('bar_weight', String(storedWeight(value, unit)))}
+          />
           <SettingRow label="Available Plates" last>
             <div className="flex gap-1.5 flex-wrap justify-end">
               {ALL_PLATES.map((plate) => (
                 <button
                   key={plate}
                   onClick={() => togglePlate(plate)}
-                  className={`px-2 py-1 rounded-md text-[14px] font-mono cursor-pointer border transition-colors min-h-[36px] ${
+                  aria-pressed={settings.availablePlates.includes(plate)}
+                  className={`px-2 py-1 rounded-md text-[14px] font-mono cursor-pointer border transition-colors min-h-[44px] min-w-[44px] active:border-accent ${
                     settings.availablePlates.includes(plate)
                       ? 'bg-accent/[0.15] border-accent text-accent'
                       : 'bg-transparent border-border-elevated text-faint'
                   }`}
                 >
-                  {plate}
+                  {displayWeight(plate, unit)} {unit}
                 </button>
               ))}
             </div>
@@ -380,7 +427,8 @@ export function SettingsPage({ onClose, programId }: SettingsPageProps) {
                 <button
                   key={secs}
                   onClick={() => setSetting('rest_timer_seconds', String(secs))}
-                  className={`px-2 py-1 rounded-md text-[14px] font-mono cursor-pointer border min-h-[36px] ${
+                  aria-pressed={settings.restTimerSeconds === secs}
+                  className={`px-2 py-1 rounded-md text-[14px] font-mono cursor-pointer border min-h-[44px] min-w-[44px] active:border-accent ${
                     settings.restTimerSeconds === secs
                       ? 'bg-accent/[0.15] border-accent text-accent'
                       : 'bg-transparent border-border-elevated text-faint'
@@ -398,33 +446,33 @@ export function SettingsPage({ onClose, programId }: SettingsPageProps) {
               onChange={(v) => setSetting('auto_advance_week', String(v))}
             />
           </SettingRow>
+          <p className="px-4 pb-3 text-sm text-muted">Advance to the next week after completing the final day.</p>
         </SectionCard>
 
         {/* ── DATA ──────────────────────────────────────────── */}
         <SectionHeader title="Data" />
         <SectionCard>
-          <SettingRow label="Export History (CSV)">
-            <button
-              onClick={handleExportCsv}
-              disabled={exportingCsv}
-              className="bg-transparent border border-border-elevated rounded text-accent px-2.5 py-1.5 min-h-[44px] text-[16px] cursor-pointer disabled:opacity-50"
-            >
-              {exportingCsv ? 'Exporting...' : 'Export'}
-            </button>
-          </SettingRow>
-          <SettingRow label="Export History (JSON)">
-            <button
-              onClick={handleExportJson}
-              disabled={exportingJson}
-              className="bg-transparent border border-border-elevated rounded text-accent px-2.5 py-1.5 min-h-[44px] text-[16px] cursor-pointer disabled:opacity-50"
-            >
-              {exportingJson ? 'Exporting...' : 'Export'}
-            </button>
-          </SettingRow>
+          <p className="px-4 pt-3 text-sm text-muted">
+            Exports cover the active program only. Weights are in lb. JSON also includes global settings and body weight logs in their original units.
+          </p>
+          {(['CSV', 'JSON'] as const).map((format) => (
+            <SettingRow key={format} label={format === 'CSV' ? 'Completed Sets (CSV)' : 'Program & History (JSON)'}>
+              <button
+                aria-label={`Export ${format}`}
+                onClick={() => handleExport(format)}
+                disabled={exporting !== null}
+                className="bg-transparent border border-border-elevated rounded text-accent px-2.5 py-1.5 min-h-[44px] text-[16px] cursor-pointer disabled:opacity-50 active:border-accent"
+              >
+                {exporting === format ? 'Exporting...' : 'Export'}
+              </button>
+            </SettingRow>
+          ))}
+          {exportError && <div role="alert" className="px-4 pt-3 text-danger">{exportError}</div>}
           <div className="px-4 py-3 min-h-[48px]">
             <button
-              onClick={() => setShowResetConfirm(true)}
-              className="w-full py-2.5 min-h-[44px] bg-transparent border border-danger rounded-lg text-danger text-[16px] font-semibold cursor-pointer"
+              disabled={exporting !== null || resetting}
+              onClick={() => { setResetError(''); setShowResetConfirm(true) }}
+              className="w-full py-2.5 min-h-[44px] bg-transparent border border-danger rounded-lg text-danger text-[16px] font-semibold cursor-pointer disabled:opacity-50 active:bg-danger/10"
             >
               Reset All Data
             </button>
@@ -453,7 +501,7 @@ export function SettingsPage({ onClose, programId }: SettingsPageProps) {
             initial={{ opacity: 0 }}
             animate={{ opacity: 1 }}
             exit={{ opacity: 0 }}
-            onClick={() => setShowBwLog(false)}
+            onClick={() => { if (!loggingWeight) setShowBwLog(false) }}
           >
             <motion.div
               className="bg-card w-full max-w-md rounded-t-2xl p-4 pb-[calc(16px+env(safe-area-inset-bottom))]"
@@ -471,29 +519,31 @@ export function SettingsPage({ onClose, programId }: SettingsPageProps) {
                   value={bwLogValue}
                   onChange={(e) => setBwLogValue(e.target.value)}
                   onFocus={(e) => e.currentTarget.select()}
-                  placeholder={unitLabel}
-                  className="flex-1 bg-bg border border-border-elevated rounded-lg text-accent px-3 py-2.5 text-[18px] font-mono"
+                  disabled={loggingWeight}
+                  placeholder={unit}
+                  aria-label={`Body Weight (${unit})`}
+                  className="flex-1 min-w-0 min-h-[44px] bg-bg border border-border-elevated rounded-lg text-accent px-3 py-2.5 text-[18px] font-mono"
                   autoFocus
                 />
+                <span className="self-center text-muted">{unit}</span>
                 <button
-                  onClick={async () => {
-                    const num = parseFloat(bwLogValue)
-                    if (!Number.isFinite(num) || num <= 0) return
-                    await logWeight(num, settings.unitSystem)
-                    setShowBwLog(false)
-                  }}
-                  className="bg-accent border-none rounded-lg text-bg px-4 py-2.5 text-[16px] font-semibold cursor-pointer min-h-[44px]"
+                  onClick={handleLogWeight}
+                  disabled={loggingWeight}
+                  className="bg-accent border-none rounded-lg text-bg px-4 py-2.5 text-[16px] font-semibold cursor-pointer min-h-[44px] active:opacity-80 disabled:opacity-50"
                 >
-                  Log
+                  {loggingWeight ? 'Saving...' : 'Log'}
                 </button>
               </div>
-              {bwHistory.slice(0, 5).length > 0 && (
+              {weightError && <div role="alert" className="mb-2 text-danger">{weightError}</div>}
+              {bwHistory.length > 0 && (
                 <div>
                   <div className="text-[12px] text-muted uppercase tracking-wide mb-2">Recent</div>
                   {bwHistory.slice(0, 5).map((entry) => (
                     <div key={entry.id} className="flex justify-between py-1.5 text-[15px]">
                       <span className="text-dim">{entry.loggedAt}</span>
-                      <span className="text-text font-mono">{entry.weight} {entry.unit}</span>
+                      <span className="text-text font-mono">
+                        {displayWeight(entry.unit === 'kg' ? storedWeight(entry.weight, 'kg') : entry.weight, unit)} {unit}
+                      </span>
                     </div>
                   ))}
                 </div>
@@ -507,8 +557,9 @@ export function SettingsPage({ onClose, programId }: SettingsPageProps) {
         {showResetConfirm && (
           <ConfirmModal
             title="Reset All Data?"
-            message="This will permanently delete all workout logs, training maxes, notes, and settings."
-            detail="This action cannot be undone."
+            message="Permanently delete ALL programs, workouts, training maxes, notes, goals, body weight logs, settings, timers and exercise choices?"
+            detail={resetError || 'Only built-in templates will remain. This cannot be undone.'}
+            loading={resetting}
             confirmLabel="Reset Everything"
             danger
             onConfirm={handleReset}

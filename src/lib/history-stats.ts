@@ -1,14 +1,16 @@
 import { MAIN_LIFTS } from './constants'
+import { convertWeight, type WeightUnit } from './calc'
+import { findMainLiftExerciseId, type HistoryExercise } from './main-lifts'
+import { displayWeight } from './units'
 
 export function preferredHistoryExercise(
-  exercises: { id: string; name: string; exerciseKey: string; lastLogged: string }[],
+  exercises: HistoryExercise[],
   selectedId: string | null,
 ): string | null {
   if (exercises.some((e) => e.id === selectedId)) return selectedId
   for (const lift of MAIN_LIFTS) {
-    const keyed = exercises.filter((e) => e.exerciseKey === lift.id)
-    const candidates = keyed.length ? keyed : exercises.filter((e) => e.name === lift.name)
-    if (candidates.length) return candidates.sort((a, b) => b.lastLogged.localeCompare(a.lastLogged))[0].id
+    const id = findMainLiftExerciseId(exercises, lift)
+    if (id !== null) return id
   }
   return exercises[0]?.id ?? null
 }
@@ -85,16 +87,21 @@ export function createLatestRequest() {
   }
 }
 
+export function localDateKey(date: Date): string {
+  const month = String(date.getMonth() + 1).padStart(2, '0')
+  const day = String(date.getDate()).padStart(2, '0')
+  return `${date.getFullYear()}-${month}-${day}`
+}
+
 export function bodyWeightSummary(
   entries: { weight: number; unit: string; loggedAt: string }[],
-  unit: 'lb' | 'kg',
+  unit: WeightUnit,
   now = new Date(),
 ) {
   const round = (value: number) => Math.round(value * 10) / 10
   const history = entries.map((entry) => ({
     ...entry,
-    weight: entry.unit === unit ? entry.weight
-      : unit === 'kg' ? entry.weight * 0.45359237 : entry.weight / 0.45359237,
+    weight: convertWeight(entry.weight, entry.unit === 'kg' ? 'kg' : 'lb', unit),
   })).sort((a, b) => b.loggedAt.localeCompare(a.loggedAt))
   const chronological = [...history].reverse()
   const chartData = chronological.map((entry, i) => {
@@ -106,9 +113,8 @@ export function bodyWeightSummary(
     }
   })
   if (!history.length) return { chartData, stats: null }
-  const cutoff = new Date(now)
-  cutoff.setUTCDate(cutoff.getUTCDate() - 30)
-  const older = history.find((e) => e.loggedAt <= cutoff.toISOString().split('T')[0])
+  const cutoff = localDateKey(new Date(now.getFullYear(), now.getMonth(), now.getDate() - 30))
+  const older = history.find((e) => e.loggedAt <= cutoff)
   return { chartData, stats: {
     current: round(history[0].weight),
     heaviest: round(Math.max(...history.map((e) => e.weight))),
@@ -124,19 +130,20 @@ export type MergedLiftPoint = { label: string; startedAt: string } & Record<stri
  * each label's earliest startedAt. Label-text ordering would put imported
  * high-block labels (B18 W1) after newer real ones (B2 W1).
  */
-export function mergeLiftSeries(data: AllLiftsData[]): MergedLiftPoint[] {
+export function mergeLiftSeries(data: AllLiftsData[], unit: WeightUnit): MergedLiftPoint[] {
   const merged = new Map<string, { startedAt: string; values: Record<string, number> }>()
   for (const lift of data) {
     for (const point of lift.data) {
       const startedAt = point.startedAt ?? ''
+      const value = displayWeight(point.e1rm, unit)
       const existing = merged.get(point.label)
       if (existing) {
-        existing.values[lift.liftId] = point.e1rm
+        existing.values[lift.liftId] = value
         if (startedAt && (!existing.startedAt || startedAt < existing.startedAt)) {
           existing.startedAt = startedAt
         }
       } else {
-        merged.set(point.label, { startedAt, values: { [lift.liftId]: point.e1rm } })
+        merged.set(point.label, { startedAt, values: { [lift.liftId]: value } })
       }
     }
   }

@@ -1,5 +1,5 @@
 import { useEffect, useState, useCallback } from 'react'
-import { getDb, withWriteLock } from '../lib/db'
+import { getDb, withTransaction } from '../lib/db'
 import type { DayWithExercises, ExerciseWithWave, WaveConfig, WaveWarmup, WaveWeek, WaveWeekSet } from '../types/program'
 
 interface ProgramData {
@@ -76,26 +76,38 @@ interface WaveWeekSetRow {
   is_backoff: number
 }
 
+export function clampDayIndex(index: number, dayCount: number) {
+  return Number.isSafeInteger(index) ? Math.max(0, Math.min(index, dayCount - 1)) : 0
+}
+
 export function useProgram(programId: string) {
   const [program, setProgram] = useState<ProgramData | null>(null)
   const [loading, setLoading] = useState(true)
+  const [error, setError] = useState<string | null>(null)
 
-  const load = useCallback(async () => {
+  const readProgram = useCallback(async () => {
     const db = await getDb()
 
     const programs = await db.select<ProgramRow[]>(
       `SELECT id, name, block_num, current_week, current_day, cycle, source_template_id FROM programs WHERE id = ?`,
       [programId],
     )
-    if (programs.length === 0) return
+    if (programs.length === 0) throw new Error('Program not found.')
 
     const p = programs[0]
 
     // Load days
     const dayRows = await db.select<DayRow[]>(
-      `SELECT id, program_id, day_index, name, subtitle, focus FROM days WHERE program_id = ? ORDER BY day_index`,
+      `SELECT id, program_id, day_index, name, subtitle, focus FROM days WHERE program_id = ? ORDER BY day_index, rowid`,
       [programId],
     )
+    const currentDay = clampDayIndex(p.current_day, dayRows.length)
+    if (currentDay !== p.current_day) {
+      await db.execute(
+        'UPDATE programs SET current_day = ? WHERE id = ? AND current_day = ?',
+        [currentDay, programId, p.current_day],
+      )
+    }
 
     const days: DayWithExercises[] = []
     for (const d of dayRows) {
@@ -198,23 +210,37 @@ export function useProgram(programId: string) {
       name: p.name,
       blockNum: p.block_num,
       currentWeek: p.current_week,
-      currentDay: p.current_day,
+      currentDay,
       cycle: p.cycle,
       sourceTemplateId: p.source_template_id,
       days,
     })
-    setLoading(false)
   }, [programId])
+
+  const load = useCallback(async () => {
+    try {
+      await readProgram()
+      setError(null)
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+      throw cause
+    } finally {
+      setLoading(false)
+    }
+  }, [readProgram])
 
   useEffect(() => {
-    load()
+    // Initial failures render in the app; explicit reloads also reject to the caller.
+    void load().catch(() => {})
   }, [load])
 
+  const dayCount = program?.days.length ?? 0
   const setCurrentDay = useCallback(async (dayIndex: number) => {
+    const currentDay = clampDayIndex(dayIndex, dayCount)
     const db = await getDb()
-    await db.execute(`UPDATE programs SET current_day = ? WHERE id = ?`, [dayIndex, programId])
-    setProgram((prev) => prev ? { ...prev, currentDay: dayIndex } : prev)
-  }, [programId])
+    await db.execute(`UPDATE programs SET current_day = ? WHERE id = ?`, [currentDay, programId])
+    setProgram((prev) => prev ? { ...prev, currentDay } : prev)
+  }, [programId, dayCount])
 
   const setCurrentWeek = useCallback(async (weekIndex: number) => {
     const db = await getDb()
@@ -225,8 +251,7 @@ export function useProgram(programId: string) {
   // Soft-delete: history stays intact and the exercise can be restored from
   // the program builder's Archived section.
   const archiveExercise = useCallback(async (exerciseId: string, dayId: string) => {
-    const db = await getDb()
-    await withWriteLock(async () => {
+    await withTransaction(async (db) => {
       await db.execute(`UPDATE exercises SET archived_at = datetime('now') WHERE id = ?`, [exerciseId])
       const remaining = await db.select<Array<{ id: string }>>(
         `SELECT id FROM exercises WHERE day_id = ? AND archived_at IS NULL ORDER BY exercise_index`,
@@ -257,5 +282,5 @@ export function useProgram(programId: string) {
     )
   }, [])
 
-  return { program, loading, reload: load, setCurrentDay, setCurrentWeek, archiveExercise, setDefaultWeight }
+  return { program, loading, error, reload: load, setCurrentDay, setCurrentWeek, archiveExercise, setDefaultWeight }
 }

@@ -1,10 +1,24 @@
-interface MainLiftExerciseRow {
+import type Database from '@tauri-apps/plugin-sql'
+
+export interface HistoryExercise {
   id: string
-  last_logged: string
+  name: string
+  exerciseKey: string
+  lastLogged: string
 }
 
-interface MainLiftDb {
-  select(sql: string, params?: unknown[]): Promise<MainLiftExerciseRow[]>
+export function loadHistoryExercises(db: Database, programId: string) {
+  return db.select<HistoryExercise[]>(
+    `SELECT e.id, e.name, e.exercise_key AS exerciseKey,
+            COALESCE(MAX(sl.logged_at), '') AS lastLogged
+     FROM exercises e
+     JOIN days d ON e.day_id = d.id
+     LEFT JOIN set_logs sl ON sl.exercise_id = e.id AND sl.is_completed = 1
+     WHERE d.program_id = ?
+     GROUP BY e.id
+     ORDER BY d.day_index, e.exercise_index, e.id`,
+    [programId],
+  )
 }
 
 export interface MainLiftRef {
@@ -18,21 +32,15 @@ export interface MainLiftRef {
  * Prefer the candidate with the most recent set_log so PWA-import duplicates
  * lose to actively-used exercises.
  */
-export async function findMainLiftExerciseId(
-  db: MainLiftDb,
-  programId: string,
-  lift: MainLiftRef,
-): Promise<string | null> {
-  const rows = await db.select(
-    `SELECT e.id, COALESCE(MAX(sl.logged_at), '') AS last_logged
-     FROM exercises e
-     JOIN days d ON e.day_id = d.id
-     LEFT JOIN set_logs sl ON sl.exercise_id = e.id
-     WHERE d.program_id = ? AND (e.exercise_key = ? OR e.name = ?)
-     GROUP BY e.id
-     ORDER BY last_logged DESC
-     LIMIT 1`,
-    [programId, lift.id, lift.name],
-  )
-  return rows.length > 0 ? rows[0].id : null
+export function findMainLiftExerciseId(exercises: HistoryExercise[], lift: MainLiftRef): string | null {
+  let keyed: HistoryExercise | undefined
+  let named: HistoryExercise | undefined
+  for (const exercise of exercises) {
+    if (exercise.exerciseKey === lift.id) {
+      if (!keyed || exercise.lastLogged > keyed.lastLogged) keyed = exercise
+    } else if (!keyed && exercise.name === lift.name && (!named || exercise.lastLogged > named.lastLogged)) {
+      named = exercise
+    }
+  }
+  return keyed?.id ?? named?.id ?? null
 }

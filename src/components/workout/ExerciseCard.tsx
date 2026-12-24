@@ -4,9 +4,12 @@ import type { ExerciseWithWave } from '../../types/program'
 import type { SetLogState } from '../../hooks/useWorkoutLog'
 import { SetRow } from './SetRow'
 import { movement } from '../../lib/athletic'
+import { displayWeight, useWeightUnit } from '../../lib/units'
 
 interface ExerciseCardProps {
   athletic?: boolean
+  useAthleticWarmups: boolean
+  notesDisabled: boolean
   plus?: boolean
   round?: number
   exercise: ExerciseWithWave
@@ -26,6 +29,8 @@ interface ExerciseCardProps {
 
 export function ExerciseCard({
   athletic,
+  useAthleticWarmups,
+  notesDisabled,
   plus,
   round,
   exercise,
@@ -43,13 +48,14 @@ export function ExerciseCard({
   onNoteClick,
 }: ExerciseCardProps) {
   const cat = CATEGORY_CONFIG[exercise.category]
+  const unit = useWeightUnit()
 
   // Generate sets
   let sets: Array<{ index: number; label: string; weight: number; reps: number; isWarmup: boolean; isBackoff: boolean }> = []
   let waveLabel = ''
 
   if (exercise.isWave && exercise.warmups && exercise.weeks && exercise.weekSets) {
-    const waveSets = getWaveSets(exercise.warmups, exercise.weeks, exercise.weekSets, weekIndex, currentMax, athletic)
+    const waveSets = getWaveSets(exercise.warmups, exercise.weeks, exercise.weekSets, weekIndex, currentMax, useAthleticWarmups)
     waveLabel = waveSets.label
     sets = waveSets.all
   } else {
@@ -66,7 +72,10 @@ export function ExerciseCard({
   }
 
   const mode = athletic ? movement(exercise.exerciseKey) : undefined
-  const top = plus && exercise.isWave ? sets.filter(s => !s.isWarmup && !s.isBackoff).at(-1) : undefined
+  let top: (typeof sets)[number] | undefined
+  if (plus && exercise.isWave) {
+    for (const set of sets) if (!set.isWarmup && !set.isBackoff) top = set
+  }
   return (
     <div
       className="mb-2 rounded-lg overflow-hidden shadow-card"
@@ -89,11 +98,11 @@ export function ExerciseCard({
           </div>
           {exercise.isWave && (
             <span className="text-[16px] text-dim">
-              {waveLabel} · TM: {currentMax} lb
+              {waveLabel} · TM: {displayWeight(currentMax, unit)} {unit}
             </span>
           )}
           {top && <div className="text-accent">Last work set: {top.reps}+ · Leave 1–2 reps in reserve</div>}
-          {mode?.bodyweight && <div className="text-muted">BW = 0 · Enter added lb only</div>}
+          {mode?.bodyweight && <div className="text-muted">BW = 0 · Enter added {unit} only</div>}
           {mode?.eachSide && <div className="text-muted">Log reps per side</div>}
           {exercise.note && !exercise.isWave && !round && (
             <div className="text-[16px] text-muted mt-0.5">{exercise.note}</div>
@@ -101,6 +110,8 @@ export function ExerciseCard({
         </div>
         <div className="flex items-center shrink-0">
           <button
+            disabled={notesDisabled}
+            aria-label={`Notes for ${exercise.name}`}
             onClick={onNoteClick}
             className={`bg-transparent border-none cursor-pointer min-w-[44px] min-h-[44px] flex items-center justify-center text-[18px] transition-opacity ${
               exerciseNote ? 'opacity-100' : 'opacity-30 grayscale'
@@ -153,10 +164,10 @@ export function getExerciseTotalSets(
   exercise: ExerciseWithWave,
   weekIndex: number,
   currentMax: number,
-  athletic?: boolean,
+  useAthleticWarmups: boolean,
 ): number {
   if (exercise.isWave && exercise.warmups && exercise.weeks && exercise.weekSets) {
-    const waveSets = getWaveSets(exercise.warmups, exercise.weeks, exercise.weekSets, weekIndex, currentMax, athletic)
+    const waveSets = getWaveSets(exercise.warmups, exercise.weeks, exercise.weekSets, weekIndex, currentMax, useAthleticWarmups)
     return waveSets.all.length
   }
   return exercise.sets

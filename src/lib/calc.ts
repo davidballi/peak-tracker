@@ -30,8 +30,7 @@ export function validateReps(value: number | null): number | null {
   return Math.min(Math.round(value), MAX_REPS)
 }
 
-const LB_TO_KG = 0.453592
-const KG_TO_LB = 2.20462
+const LB_TO_KG = 0.45359237
 
 export type WeightUnit = 'lb' | 'kg'
 
@@ -39,7 +38,7 @@ export type WeightUnit = 'lb' | 'kg'
 export function convertWeight(value: number, from: WeightUnit, to: WeightUnit): number {
   if (!Number.isFinite(value)) return 0
   if (from === to) return value
-  return from === 'lb' ? value * LB_TO_KG : value * KG_TO_LB
+  return from === 'lb' ? value * LB_TO_KG : value / LB_TO_KG
 }
 
 /** Round to the nearest increment (5 for lb, 2.5 for kg). */
@@ -55,25 +54,30 @@ export function bwMultiple(e1rm: number, bodyWeight: number): number | null {
   return Math.round((e1rm / bodyWeight) * 100) / 100
 }
 
-/** Calculate plates needed per side for a target weight. Greedy algorithm. */
+/** Exact load per side. Try heavier plates first, backtracking for limited inventories. */
 export function calculatePlates(
   targetWeight: number,
   barWeight: number,
   availablePlates: number[],
 ): number[] {
   if (!Number.isFinite(targetWeight) || !Number.isFinite(barWeight)) return []
-  if (targetWeight <= barWeight) return []
-
-  let remaining = (targetWeight - barWeight) / 2
-  const sorted = [...availablePlates].sort((a, b) => b - a)
+  if (targetWeight <= barWeight || targetWeight > MAX_WEIGHT || barWeight < 0) return []
+  const target = (targetWeight - barWeight) / 2
+  const plates = availablePlates.filter(p => p >= 0.01 && p <= target).sort((a, b) => b - a)
   const result: number[] = []
-
-  for (const plate of sorted) {
-    while (remaining >= plate) {
-      result.push(plate)
-      remaining -= plate
+  const failed = plates.map(() => new Set<number>())
+  function fill(index: number, remaining: number): boolean {
+    if (Math.abs(remaining) < 1e-8) return true
+    if (index === plates.length || failed[index].has(remaining)) return false
+    const plate = plates[index]
+    for (let n = Math.floor((remaining + 1e-8) / plate); n >= 0; n--) {
+      if (fill(index + 1, remaining - n * plate)) {
+        for (let j = 0; j < n; j++) result.push(plate)
+        return true
+      }
     }
+    failed[index].add(remaining)
+    return false
   }
-
-  return result
+  return fill(0, target) ? result.reverse() : []
 }

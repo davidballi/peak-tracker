@@ -4,6 +4,8 @@ import { withTransaction } from './db'
 import { estimatedOneRepMax, roundToNearest5 } from './calc'
 import { ATHLETIC_ID } from './athletic'
 
+import { parseProgression } from '../store/settingsStore'
+
 const MAX_TM_INCREASE_RATIO = 1.2
 
 function validatePosition(blockNum: number, cycle: number) {
@@ -50,10 +52,34 @@ async function getWaveExercises(db: Database, programId: string) {
   })
 }
 
-/**
- * Advance to the next block: auto-calculate new TMs from this cycle's
- * Week 3 logs (capped at +20%), then bump the program pointer.
- */
+async function getProgressionSettings(db: Database) {
+  const rows = await db.select<Array<{ key: string; value: string }>>(
+    `SELECT key, value FROM user_settings
+     WHERE key IN ('tm_rule_default', 'tm_increment_default', 'tm_percent_default')`,
+  )
+  return parseProgression(Object.fromEntries(rows.map(row => [row.key, row.value])))
+}
+
+/** Round to a valid plate increment without exceeding the 20% ceiling or decreasing the TM. */
+function cappedTm(currentMax: number, candidate: number): number {
+  const cap = currentMax * MAX_TM_INCREASE_RATIO
+  const roundedCap = roundToNearest5(cap)
+  const maxAllowed = roundedCap > cap ? roundedCap - 5 : roundedCap
+  return Math.max(currentMax, Math.min(roundToNearest5(candidate), maxAllowed))
+}
+
+// Migration 006 and imports can put old history ahead of the program cursor.
+// Always start a fresh session namespace rather than editing those sets.
+async function startBlock(db: Database, id: string, block: number, cycle: number) {
+  await db.execute(
+    `UPDATE programs SET block_num = ?, current_week = 0, current_day = 0,
+       cycle = COALESCE((SELECT MAX(cycle) + 1 FROM workout_logs
+         WHERE program_id = ? AND block_num = ? AND cycle >= ?), ?)
+     WHERE id = ?`,
+    [block, id, block, cycle, cycle, id],
+  )
+}
+
 export async function advanceBlock(
   programId: string,
   blockNum: number,
@@ -62,48 +88,46 @@ export async function advanceBlock(
   await withTransaction(async (db) => {
     const template = await validateProgram(db, programId, blockNum, cycle)
     const waveExercises = await getWaveExercises(db, programId)
+    const progression = template === ATHLETIC_ID ? null : await getProgressionSettings(db)
     for (const ex of waveExercises) {
       const currentMax = ex.currentMax
-      if (template === ATHLETIC_ID) {
+      if (!progression) {
         await db.execute(
           `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, ?, 'carry')`,
           [uuid(), ex.id, currentMax, blockNum + 1],
         )
         continue
       }
-      let bestE1rm = currentMax
-
-      const rows = await db.select<Array<{ weight: number; reps: number }>>(
-        `SELECT sl.weight, sl.reps FROM set_logs sl
-         JOIN workout_logs wl ON sl.workout_log_id = wl.id
-         WHERE wl.program_id = ? AND sl.exercise_id = ? AND wl.block_num = ? AND wl.cycle = ?
-           AND wl.week_index = 2
-           AND sl.weight IS NOT NULL AND sl.reps IS NOT NULL AND sl.weight > 0 AND sl.reps > 0
-           AND sl.is_completed = 1`,
-        [programId, ex.id, blockNum, cycle],
-      )
-
-      for (const r of rows) {
-        const e1rm = estimatedOneRepMax(r.weight, r.reps)
-        if (e1rm > bestE1rm) bestE1rm = e1rm
+      let candidate: number
+      if (progression.tmRuleDefault === 'fixed') {
+        candidate = currentMax + progression.tmIncrementDefault
+      } else if (progression.tmRuleDefault === 'percent') {
+        candidate = currentMax + currentMax * progression.tmPercentDefault / 100
+      } else {
+        candidate = await weekThreeMax(db, programId, ex.id, blockNum, cycle, currentMax)
       }
-
-      const newTm = bestE1rm > currentMax
-        ? roundToNearest5(Math.min(bestE1rm, currentMax * MAX_TM_INCREASE_RATIO))
-        : roundToNearest5(currentMax + 5)
+      const newTm = cappedTm(currentMax, candidate)
       validateMax(newTm, ex.name)
-
       await db.execute(
         `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, ?, 'auto')`,
         [uuid(), ex.id, newTm, blockNum + 1],
       )
     }
-
-    await db.execute(
-      `UPDATE programs SET block_num = block_num + 1, current_week = 0, current_day = 0 WHERE id = ?`,
-      [programId],
-    )
+    await startBlock(db, programId, blockNum + 1, cycle)
   })
+}
+
+async function weekThreeMax(db: Database, programId: string, exerciseId: string, blockNum: number, cycle: number, currentMax: number) {
+  const rows = await db.select<Array<{ weight: number; reps: number }>>(
+    `SELECT sl.weight, sl.reps FROM set_logs sl
+     JOIN workout_logs wl ON sl.workout_log_id = wl.id
+     WHERE wl.program_id = ? AND sl.exercise_id = ? AND wl.block_num = ? AND wl.cycle = ?
+       AND wl.week_index = 2 AND sl.weight > 0 AND sl.reps > 0 AND sl.is_completed = 1`,
+    [programId, exerciseId, blockNum, cycle],
+  )
+  let best = currentMax
+  for (const row of rows) best = Math.max(best, estimatedOneRepMax(row.weight, row.reps))
+  return best > currentMax ? best : currentMax + 5
 }
 
 /**
@@ -138,9 +162,6 @@ export async function rollbackBlock(
       )
     }
 
-    await db.execute(
-      `UPDATE programs SET block_num = block_num - 1, current_week = 0, current_day = 0, cycle = cycle + 1 WHERE id = ?`,
-      [programId],
-    )
+    await startBlock(db, programId, target, cycle + 1)
   })
 }

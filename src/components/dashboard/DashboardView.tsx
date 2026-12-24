@@ -2,7 +2,8 @@ import { useState, useEffect, useCallback } from 'react'
 import { getDb } from '../../lib/db'
 import { estimatedOneRepMax, bwMultiple } from '../../lib/calc'
 import { MAIN_LIFTS } from '../../lib/constants'
-import { findMainLiftExerciseId } from '../../lib/main-lifts'
+import { findMainLiftExerciseId, loadHistoryExercises } from '../../lib/main-lifts'
+import { displayWeight, useWeightUnit } from '../../lib/units'
 import { useAppStore } from '../../store/appStore'
 import { useSettings } from '../../hooks/useSettings'
 
@@ -24,27 +25,31 @@ export function DashboardView({ programId, programName, blockNum, currentWeek }:
   const [totalSessions, setTotalSessions] = useState(0)
   const setCurrentView = useAppStore((s) => s.setCurrentView)
   const { settings } = useSettings()
+  const unit = useWeightUnit()
 
   const loadDashboard = useCallback(async () => {
     const db = await getDb()
 
     const sessions = await db.select<Array<{ cnt: number }>>(
-      `SELECT COUNT(*) as cnt FROM workout_logs WHERE program_id = ?`,
+      `SELECT COUNT(DISTINCT wl.id) AS cnt
+       FROM workout_logs wl
+       JOIN set_logs sl ON sl.workout_log_id = wl.id
+       WHERE wl.program_id = ? AND sl.is_completed = 1`,
       [programId],
     )
     setTotalSessions(sessions[0]?.cnt ?? 0)
 
     const prs: LiftPr[] = []
+    const exercises = await loadHistoryExercises(db, programId)
     for (const lift of MAIN_LIFTS) {
-      const exerciseId = await findMainLiftExerciseId(db, programId, lift)
+      const exerciseId = findMainLiftExerciseId(exercises, lift)
       if (!exerciseId) continue
 
       const rows = await db.select<Array<{ weight: number; reps: number }>>(
         `SELECT sl.weight, sl.reps FROM set_logs sl
          JOIN workout_logs wl ON sl.workout_log_id = wl.id
          WHERE sl.exercise_id = ? AND wl.program_id = ?
-           AND sl.weight IS NOT NULL AND sl.weight > 0
-           AND sl.reps IS NOT NULL AND sl.reps > 0`,
+           AND sl.is_completed = 1 AND sl.weight > 0 AND sl.reps > 0`,
         [exerciseId, programId],
       )
 
@@ -124,7 +129,7 @@ export function DashboardView({ programId, programName, blockNum, currentWeek }:
                     <span className="text-[18px] text-bright">{pr.name}</span>
                   </div>
                   <span className="text-[19px] font-bold font-mono text-accent">
-                    {pr.bestE1rm} lb
+                    {displayWeight(pr.bestE1rm, unit)} {unit}
                     {bwx !== null && (
                       <span className="text-[14px] font-normal text-muted ml-1.5">
                         ({bwx.toFixed(1)}x BW)

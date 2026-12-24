@@ -36,6 +36,9 @@ function tm(id: string, exercise: string, value: number, block = 3) {
   state.sqlite.prepare(`INSERT INTO training_maxes (id, exercise_id, value, block_num, created_at)
     VALUES (?, ?, ?, ?, '2026-01-01 00:00:00')`).run(id, exercise, value, block)
 }
+function setting(key: string, value: string) {
+  state.sqlite.prepare('INSERT OR REPLACE INTO user_settings (key, value) VALUES (?, ?)').run(key, value)
+}
 function log(id: string, weight: number, reps: number, cycle = 2, block = 3, week = 2, completed = 1, program = 'p') {
   state.sqlite.prepare('INSERT OR IGNORE INTO workout_logs (id, program_id, day_id, block_num, week_index, cycle) VALUES (?, ?, ?, ?, ?, ?)')
     .run(id, program, program === 'p' ? 'd' : 'other-day', block, week, cycle)
@@ -75,14 +78,103 @@ beforeEach(() => {
 afterEach(() => state.sqlite.close())
 
 describe('advanceBlock', () => {
-  it('carries Athletic maxes forward without inferring increases from plus sets', async () => {
+  it('leaves existing history intact when migration 006 moved workouts onto the next block', async () => {
+    state.sqlite.exec("UPDATE programs SET block_num = 5, cycle = 0 WHERE id = 'p'")
+    log('old-first-block', 185, 5, 0, 6, 0)
+    log('old-other-cycle', 195, 5, 1, 6, 0)
+    await advanceBlock('p', 5, 0)
+    expect(rows("SELECT block_num, cycle FROM programs WHERE id = 'p'")).toEqual([{ block_num: 6, cycle: 2 }])
+    expect(rows('SELECT cycle, weight FROM workout_logs JOIN set_logs ON workout_logs.id = workout_log_id ORDER BY cycle'))
+      .toEqual([{ cycle: 0, weight: 185 }, { cycle: 1, weight: 195 }])
+  })
+
+  it('carries Athletic maxes forward without inferring increases from plus sets or using TM settings', async () => {
     state.sqlite.exec(`INSERT INTO program_templates (id, name) VALUES ('531-athletic-v1','Athletic');
       UPDATE programs SET source_template_id = '531-athletic-v1' WHERE id = 'p'`)
+    setting('tm_rule_default', 'fixed')
+    setting('tm_increment_default', '100')
+    setting('tm_percent_default', '50')
     tm('manual', 'a', 220)
     log('plus', 210, 10)
     await advanceBlock('p', 3, 2)
     expect(rows('SELECT value FROM training_maxes WHERE block_num = 4 ORDER BY exercise_id'))
       .toEqual([{ value: 220 }, { value: 100 }])
+  })
+
+  it('uses default e1RM progression when settings are absent', async () => {
+    tm('current', 'a', 200)
+    log('plus', 200, 3)
+    await advanceBlock('p', 3, 2)
+    expect(rows("SELECT value FROM training_maxes WHERE exercise_id = 'a' AND source = 'auto'")).toEqual([{ value: 220 }])
+  })
+
+  it('falls back to e1RM when the persisted strategy is invalid', async () => {
+    setting('tm_rule_default', 'sometimes')
+    setting('tm_increment_default', '100')
+    setting('tm_percent_default', '50')
+    tm('current', 'a', 200)
+    log('plus', 200, 3)
+    await advanceBlock('p', 3, 2)
+    expect(rows("SELECT value FROM training_maxes WHERE exercise_id = 'a' AND source = 'auto'")).toEqual([{ value: 220 }])
+  })
+
+  it.each([['fixed', 305], ['percent', 310]] as const)('uses the default %s increment when its setting is missing', async (rule, expected) => {
+    setting('tm_rule_default', rule)
+    tm('current', 'a', 300)
+    await advanceBlock('p', 3, 2)
+    expect(rows("SELECT value FROM training_maxes WHERE exercise_id = 'a' AND source = 'auto'")).toEqual([{ value: expected }])
+  })
+
+  it.each([
+    ['fixed', 'tm_increment_default', '0', 305],
+    ['fixed', 'tm_increment_default', 'not-a-number', 305],
+    ['percent', 'tm_percent_default', '-1', 310],
+    ['percent', 'tm_percent_default', 'Infinity', 310],
+  ] as const)('falls back to the default %s increment for invalid setting %s', async (rule, key, value, expected) => {
+    setting('tm_rule_default', rule)
+    setting(key, value)
+    tm('current', 'a', 300)
+    await advanceBlock('p', 3, 2)
+    expect(rows("SELECT value FROM training_maxes WHERE exercise_id = 'a' AND source = 'auto'")).toEqual([{ value: expected }])
+  })
+
+  it('uses the persisted fixed increment as stored lb, independent of units and e1RM', async () => {
+    setting('tm_rule_default', 'fixed')
+    setting('tm_increment_default', '12')
+    setting('unit_system', 'kg')
+    tm('current', 'a', 200)
+    log('plus', 400, 10)
+    await advanceBlock('p', 3, 2)
+    expect(rows("SELECT value FROM training_maxes WHERE exercise_id = 'a' AND source = 'auto'")).toEqual([{ value: 210 }])
+  })
+
+  it('uses the persisted percent of the current TM, independent of e1RM', async () => {
+    setting('tm_rule_default', 'percent')
+    setting('tm_percent_default', '10')
+    tm('current', 'a', 200)
+    log('plus', 400, 10)
+    await advanceBlock('p', 3, 2)
+    expect(rows("SELECT value FROM training_maxes WHERE exercise_id = 'a' AND source = 'auto'")).toEqual([{ value: 220 }])
+  })
+
+  it.each(['e1rm', 'fixed', 'percent'] as const)('enforces the 20 percent cap after rounding for %s', async (rule) => {
+    setting('tm_rule_default', rule)
+    if (rule === 'e1rm') log('huge', 500, 10)
+    if (rule === 'fixed') setting('tm_increment_default', '100')
+    if (rule === 'percent') setting('tm_percent_default', '50')
+    tm('current', 'a', 201)
+    await advanceBlock('p', 3, 2)
+    expect(rows("SELECT value FROM training_maxes WHERE exercise_id = 'a' AND source = 'auto'")).toEqual([{ value: 240 }])
+  })
+
+  it.each(['e1rm', 'fixed', 'percent'] as const)('does not let rounding decrease a fractional TM with %s', async (rule) => {
+    setting('tm_rule_default', rule)
+    if (rule === 'e1rm') log('small-gain', 201, 1)
+    if (rule === 'fixed') setting('tm_increment_default', '1')
+    if (rule === 'percent') setting('tm_percent_default', '0.1')
+    tm('current', 'a', 200.1)
+    await advanceBlock('p', 3, 2)
+    expect(rows("SELECT value FROM training_maxes WHERE exercise_id = 'a' AND source = 'auto'")).toEqual([{ value: 200.1 }])
   })
 
   it('uses latest authoritative TM with same-second tie breaking and base fallback, without UI data', async () => {

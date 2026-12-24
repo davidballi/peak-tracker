@@ -6,6 +6,52 @@ import type { ProgramTemplate, TemplateExercise } from '../types/template'
 import type { GeneratedProgram } from './program-generator'
 import { insertDefaultWaveConfig } from './wave-defaults'
 
+export function activateProgram(programId: string): Promise<string> {
+  return withTransaction(async (db) => {
+    const [program] = await db.select<Array<{ id: string }>>('SELECT id FROM programs WHERE id = ?', [programId])
+    if (!program) throw new Error('This program is no longer available.')
+    await db.execute('UPDATE programs SET is_active = 0 WHERE is_active = 1')
+    await db.execute('UPDATE programs SET is_active = 1 WHERE id = ?', [programId])
+    return programId
+  })
+}
+
+function validateTrainingMax(max: number) {
+  if (!Number.isFinite(max) || max <= 0) throw new Error('Enter a positive training max for each wave exercise.')
+}
+
+function validateWaveSet(set: { reps: number; percentage: number }, name: string) {
+  if (!Number.isSafeInteger(set.reps) || set.reps <= 0 || !Number.isFinite(set.percentage) || set.percentage <= 0) {
+    throw new Error(`Invalid wave set for ${name}.`)
+  }
+}
+
+/** Keep the original pattern and base max when editing an existing wave. */
+export async function saveWaveConfig(db: Database, exerciseId: string, max: number, initialMax?: number | null) {
+  validateTrainingMax(max)
+  const [row] = await db.select<Array<{ block_num: number; config_id: string | null; current_max: number | null }>>(
+    `SELECT p.block_num, wc.id AS config_id, COALESCE(
+       (SELECT value FROM training_maxes WHERE exercise_id = e.id ORDER BY created_at DESC, rowid DESC LIMIT 1),
+       wc.base_max
+     ) AS current_max
+     FROM exercises e JOIN days d ON d.id = e.day_id JOIN programs p ON p.id = d.program_id
+     LEFT JOIN wave_configs wc ON wc.exercise_id = e.id
+     WHERE e.id = ?`, [exerciseId],
+  )
+  if (!row) throw new Error('Exercise not found.')
+  if (!row.config_id) {
+    await db.execute('INSERT INTO wave_configs (id, exercise_id, base_max) VALUES (?, ?, ?)', [uuid(), exerciseId, max])
+    await insertDefaultWaveConfig(db, exerciseId, max)
+  }
+  // Editing another field must not roll back a max changed since the form opened.
+  if (row.current_max !== max && (max !== initialMax || row.current_max === null)) {
+    await db.execute(
+      `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, ?, 'manual')`,
+      [uuid(), exerciseId, max, row.block_num],
+    )
+  }
+}
+
 /**
  * Seed a program template into the database.
  * Uses deterministic IDs so that double-calls (e.g. React StrictMode)
@@ -28,7 +74,9 @@ async function seedTemplate(db: Database, template: ProgramTemplate): Promise<vo
         [etId, template.id, di, day.name, day.subtitle, day.focus, ei, ex.id, ex.name, ex.category, ex.sets, ex.reps, ex.defaultWeight, ex.note, ex.isWave ? 1 : 0],
       )
 
-      if (ex.isWave && ex.wave) {
+      if (ex.isWave) {
+        if (!ex.wave) throw new Error(`Missing wave configuration for ${ex.name}.`)
+        validateTrainingMax(ex.wave.baseMax)
         const wcId = `${etId}_wc`
         await db.execute(
           `INSERT OR IGNORE INTO wave_config_templates (id, exercise_template_id, base_max) VALUES (?, ?, ?)`,
@@ -129,55 +177,58 @@ async function _forkTemplate(db: Database, templateId: string): Promise<string> 
         `SELECT * FROM wave_config_templates WHERE exercise_template_id = ?`,
         [et.id],
       )
-      if (waveConfigs.length > 0) {
-        const wc = waveConfigs[0]
-        const newWcId = uuid()
+      const wc = waveConfigs[0]
+      if (!wc) throw new Error(`Missing wave configuration for ${et.name}.`)
+      validateTrainingMax(wc.base_max)
+      const newWcId = uuid()
+      await db.execute(
+        `INSERT INTO wave_configs (id, exercise_id, base_max) VALUES (?, ?, ?)`,
+        [newWcId, exerciseId, wc.base_max],
+      )
+
+      const warmups = await db.select<Array<{ set_index: number; reps: number; percentage: number }>>(
+        `SELECT set_index, reps, percentage FROM wave_warmup_templates WHERE wave_config_id = ? ORDER BY set_index`,
+        [wc.id],
+      )
+      for (const w of warmups) {
+        validateWaveSet(w, et.name)
         await db.execute(
-          `INSERT INTO wave_configs (id, exercise_id, base_max) VALUES (?, ?, ?)`,
-          [newWcId, exerciseId, wc.base_max],
-        )
-
-        // Copy warmups
-        const warmups = await db.select<Array<{ set_index: number; reps: number; percentage: number }>>(
-          `SELECT set_index, reps, percentage FROM wave_warmup_templates WHERE wave_config_id = ? ORDER BY set_index`,
-          [wc.id],
-        )
-        for (const w of warmups) {
-          await db.execute(
-            `INSERT INTO wave_warmups (id, wave_config_id, set_index, reps, percentage) VALUES (?, ?, ?, ?, ?)`,
-            [uuid(), newWcId, w.set_index, w.reps, w.percentage],
-          )
-        }
-
-        // Copy weeks + sets
-        const weeks = await db.select<Array<{ id: string; week_index: number; label: string }>>(
-          `SELECT * FROM wave_week_templates WHERE wave_config_id = ? ORDER BY week_index`,
-          [wc.id],
-        )
-        for (const wk of weeks) {
-          const newWwId = uuid()
-          await db.execute(
-            `INSERT INTO wave_weeks (id, wave_config_id, week_index, label) VALUES (?, ?, ?, ?)`,
-            [newWwId, newWcId, wk.week_index, wk.label],
-          )
-          const sets = await db.select<Array<{ set_index: number; reps: number; percentage: number; is_backoff: number }>>(
-            `SELECT set_index, reps, percentage, is_backoff FROM wave_week_set_templates WHERE wave_week_id = ? ORDER BY set_index`,
-            [wk.id],
-          )
-          for (const s of sets) {
-            await db.execute(
-              `INSERT INTO wave_week_sets (id, wave_week_id, set_index, reps, percentage, is_backoff) VALUES (?, ?, ?, ?, ?, ?)`,
-              [uuid(), newWwId, s.set_index, s.reps, s.percentage, s.is_backoff],
-            )
-          }
-        }
-
-        // Insert initial training max
-        await db.execute(
-          `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, 1, 'template')`,
-          [uuid(), exerciseId, wc.base_max],
+          `INSERT INTO wave_warmups (id, wave_config_id, set_index, reps, percentage) VALUES (?, ?, ?, ?, ?)`,
+          [uuid(), newWcId, w.set_index, w.reps, w.percentage],
         )
       }
+
+      const weeks = await db.select<Array<{ id: string; week_index: number; label: string }>>(
+        `SELECT id, week_index, label FROM wave_week_templates WHERE wave_config_id = ? ORDER BY week_index`,
+        [wc.id],
+      )
+      if (weeks.length !== 4 || weeks.some((week, index) => week.week_index !== index)) {
+        throw new Error(`Incomplete wave weeks for ${et.name}.`)
+      }
+      for (const wk of weeks) {
+        const newWwId = uuid()
+        await db.execute(
+          `INSERT INTO wave_weeks (id, wave_config_id, week_index, label) VALUES (?, ?, ?, ?)`,
+          [newWwId, newWcId, wk.week_index, wk.label],
+        )
+        const sets = await db.select<Array<{ set_index: number; reps: number; percentage: number; is_backoff: number }>>(
+          `SELECT set_index, reps, percentage, is_backoff FROM wave_week_set_templates WHERE wave_week_id = ? ORDER BY set_index`,
+          [wk.id],
+        )
+        if (!sets.length) throw new Error(`Missing wave sets for ${et.name}.`)
+        for (const s of sets) {
+          validateWaveSet(s, et.name)
+          await db.execute(
+            `INSERT INTO wave_week_sets (id, wave_week_id, set_index, reps, percentage, is_backoff) VALUES (?, ?, ?, ?, ?, ?)`,
+            [uuid(), newWwId, s.set_index, s.reps, s.percentage, s.is_backoff],
+          )
+        }
+      }
+
+      await db.execute(
+        `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, 1, 'template')`,
+        [uuid(), exerciseId, wc.base_max],
+      )
     }
   }
 
@@ -227,22 +278,7 @@ async function _createProgramFromBuilder(db: Database, program: GeneratedProgram
           [exerciseId, dayId, ei, ex.key, ex.name, ex.category, ex.note],
         )
 
-        if (ex.baseMax > 0) {
-          // Create wave_configs row
-          await db.execute(
-            `INSERT INTO wave_configs (id, exercise_id, base_max) VALUES (?, ?, ?)`,
-            [uuid(), exerciseId, ex.baseMax],
-          )
-
-          // Populate default warmups + weeks via shared helper
-          await insertDefaultWaveConfig(db, exerciseId, ex.baseMax)
-
-          // Insert initial training max
-          await db.execute(
-            `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, 1, 'manual')`,
-            [uuid(), exerciseId, ex.baseMax],
-          )
-        }
+        await saveWaveConfig(db, exerciseId, ex.baseMax)
       } else {
         // Standard exercises: use actual sets/reps/weight
         await db.execute(
@@ -271,6 +307,12 @@ async function _seedIfNeeded(db: Database): Promise<void> {
       `SELECT id FROM program_templates WHERE id = ?`, [template.id],
     )
     if (!existing.length) await seedTemplate(db, template)
+    else if (template === PEAK_STRENGTH_TEMPLATE) {
+      await db.execute(
+        'UPDATE program_templates SET description = ? WHERE id = ? AND description != ?',
+        [template.description, template.id, template.description],
+      )
+    }
   }
 
   // Rename "Peak Strength" → "Wave Periodization" in existing data

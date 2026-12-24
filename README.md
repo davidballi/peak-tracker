@@ -5,13 +5,16 @@ An iOS workout tracker with wave-loaded periodization (Garage Strength / Peak St
 ## Features
 
 - Wave-loaded periodization: 3 working weeks + 1 deload per block
-- Auto-calculated training maxes between blocks (Epley e1RM formula)
+- Training max progression by estimated 1RM, fixed weight or percentage; Athletic carries maxes forward for manual review
+- Pounds or kilograms for display and entry; workout weights are stored in pounds
 - Log weights and reps for every set with per-exercise and per-workout notes
 - Lift history charts (e1RM trends, volume, all-lifts overlay)
 - Program builder with customizable days, exercises, and wave configs
 - Strength goals with progress tracking and achievement detection
-- Two built-in templates: Peak Strength and Wendler's 5/3/1
-- PWA data import from localStorage JSON
+- Three built-in templates: Wave Periodization, Wendler's 5/3/1, and 5/3/1 Athletic
+- Switch between saved programs without losing history; export the selected program before resetting all programs
+- Local-only SQLite database (no cloud sync, no accounts)
+- Native iOS app built with Tauri 2, not a PWA
 
 ## Tech Stack
 
@@ -22,7 +25,7 @@ An iOS workout tracker with wave-loaded periodization (Garage Strength / Peak St
 
 ## Prerequisites
 
-- Node.js 18+
+- Node.js 22.13+ (with `node:sqlite` support) or Node.js 24+
 - Rust (via rustup)
 - Xcode 15+ with iOS 14+ SDK
 - Apple Developer account (for device builds)
@@ -33,13 +36,13 @@ An iOS workout tracker with wave-loaded periodization (Garage Strength / Peak St
 # Install dependencies
 npm install
 
-# Run on iOS Simulator
+# Run in the iOS Simulator with native SQLite
 npm run tauri ios dev
 
 # Build for iOS
 npm run tauri ios build
 
-# Frontend only (no Tauri, for quick iteration)
+# Frontend only with Vite (for quick React component iteration)
 npm run dev
 ```
 
@@ -57,3 +60,5 @@ src-tauri/
   migrations/       # SQLite migration files
   gen/apple/        # Xcode project config
 ```
+
+Vite alone does not provide Tauri's SQLite bridge. Use the iOS simulator to exercise persistence.

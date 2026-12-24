@@ -187,6 +187,14 @@ describe('calculatePlates', () => {
     expect(calculatePlates(48, 45, defaultPlates)).toEqual([])
   })
 
+  it('backtracks instead of showing an underloaded bar', () => {
+    expect(calculatePlates(155, 45, [45, 25])).toEqual([])
+    expect(calculatePlates(145, 45, [45, 25])).toEqual([25, 25])
+    expect(calculatePlates(145, 45, [45, 10])).toEqual([10, 10, 10, 10, 10])
+    expect(calculatePlates(145, 45, [0, NaN, -1, 25])).toEqual([25, 25])
+    expect(calculatePlates(145.001, 45, [25])).toEqual([])
+  })
+
   it('works with limited plate selection', () => {
     expect(calculatePlates(155, 45, [45, 10])).toEqual([45, 10])
   })

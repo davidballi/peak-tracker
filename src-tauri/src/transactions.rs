@@ -137,12 +137,10 @@ impl Transactions {
             ..
         } = active;
         if commit && Instant::now() < deadline {
-            // SQLx Transaction::commit leaves open=true on failure; its Drop
-            // implementation queues ROLLBACK, including deferred FK failures.
-            timeout_at(deadline, tx.commit())
-                .await
-                .map_err(|_| "Transaction expired during commit".to_string())?
-                .map_err(|e| e.to_string())
+            // The deadline limits submission, not completion. Cancelling a
+            // submitted COMMIT cannot stop SQLite from making it durable.
+            // On actual failure SQLx Drop queues rollback (including deferred FKs).
+            tx.commit().await.map_err(|e| e.to_string())
         } else {
             // Drop rollback is nonblocking and cancellation-safe.
             drop(tx);

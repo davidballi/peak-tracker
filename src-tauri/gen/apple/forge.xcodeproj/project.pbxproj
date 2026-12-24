@@ -12,6 +12,7 @@
 		3108EA45DDCB2623AEF02132 /* CoreGraphics.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = B58BCE6B7F0F73BCEDD9FB8C /* CoreGraphics.framework */; };
 		44DE1EEED7493BC18309B69E /* libapp.a in Frameworks */ = {isa = PBXBuildFile; fileRef = A515FDD20FE7DA79431E5CF4 /* libapp.a */; };
 		53C33C69D0CA1B05FA235C99 /* LaunchScreen.storyboard in Resources */ = {isa = PBXBuildFile; fileRef = BFF218AE20D1FDDAFACF5067 /* LaunchScreen.storyboard */; };
+		78E9F0A1B2C3D4E5F6A7B8C9 /* PrivacyInfo.xcprivacy in Resources */ = {isa = PBXBuildFile; fileRef = D9E8C7B6A5F4E3D2C1B0A9F8 /* PrivacyInfo.xcprivacy */; };
 		59E6FA2EE7DA2B21EB1E177F /* QuartzCore.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 2B9F5AC74EF2BB9FE2FC78EE /* QuartzCore.framework */; };
 		5AF76362410B9EDDEC2658AE /* main.mm in Sources */ = {isa = PBXBuildFile; fileRef = F0F47ED5DB6E9AAA154F1189 /* main.mm */; };
 		74BBA06E0BF960C4D070F939 /* UIKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = 9ED59623CDAECEA0E86BB05B /* UIKit.framework */; };
@@ -40,6 +41,7 @@
 		BD8F6ABEB0E6C427777FE60D /* Security.framework */ = {isa = PBXFileReference; lastKnownFileType = wrapper.framework; name = Security.framework; path = System/Library/Frameworks/Security.framework; sourceTree = SDKROOT; };
 		BFF218AE20D1FDDAFACF5067 /* LaunchScreen.storyboard */ = {isa = PBXFileReference; lastKnownFileType = file.storyboard; path = LaunchScreen.storyboard; sourceTree = "<group>"; };
 		C5CA7A9B60AE94BDE3B63E31 /* Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist; path = Info.plist; sourceTree = "<group>"; };
+		D9E8C7B6A5F4E3D2C1B0A9F8 /* PrivacyInfo.xcprivacy */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = PrivacyInfo.xcprivacy; sourceTree = "<group>"; };
 		F0F47ED5DB6E9AAA154F1189 /* main.mm */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.cpp.objcpp; path = main.mm; sourceTree = "<group>"; };
 /* End PBXFileReference section */
 
@@ -164,6 +166,7 @@
 			children = (
 				47DDA04E1CA3BD0F42B92D9B /* forge_iOS.entitlements */,
 				C5CA7A9B60AE94BDE3B63E31 /* Info.plist */,
+				D9E8C7B6A5F4E3D2C1B0A9F8 /* PrivacyInfo.xcprivacy */,
 			);
 			path = forge_iOS;
 			sourceTree = "<group>";
@@ -239,6 +242,7 @@
 			files = (
 				1A69C8FBF702F9C42B68648F /* Assets.xcassets in Resources */,
 				53C33C69D0CA1B05FA235C99 /* LaunchScreen.storyboard in Resources */,
+				78E9F0A1B2C3D4E5F6A7B8C9 /* PrivacyInfo.xcprivacy in Resources */,
 				C40974EDCEC48D776ED870B2 /* assets in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

@@ -2,7 +2,7 @@ import { useState, useCallback, useRef, useEffect } from 'react'
 import { getDb } from '../lib/db'
 import { estimatedOneRepMax } from '../lib/calc'
 import { MAIN_LIFTS } from '../lib/constants'
-import { findMainLiftExerciseId } from '../lib/main-lifts'
+import { findMainLiftExerciseId, loadHistoryExercises } from '../lib/main-lifts'
 import {
   addRollingAverage,
   createLatestRequest,
@@ -125,8 +125,7 @@ export function useHistory(programId: string) {
            FROM set_logs sl
            JOIN workout_logs wl ON sl.workout_log_id = wl.id
            WHERE sl.exercise_id = ? AND wl.program_id = ?
-             AND sl.weight IS NOT NULL AND sl.weight > 0
-             AND sl.reps IS NOT NULL AND sl.reps > 0
+             AND sl.is_completed = 1 AND sl.weight > 0 AND sl.reps > 0
            ORDER BY wl.started_at, sl.set_index`,
           [exerciseId, programId],
         )
@@ -156,15 +155,14 @@ export function useHistory(programId: string) {
            FROM set_logs sl
            JOIN workout_logs wl ON sl.workout_log_id = wl.id
            WHERE sl.exercise_id = ? AND wl.program_id = ?
-             AND sl.weight IS NOT NULL AND sl.weight > 0
-             AND sl.reps IS NOT NULL AND sl.reps > 0
+             AND sl.is_completed = 1 AND sl.weight > 0 AND sl.reps > 0
            GROUP BY wl.block_num, wl.week_index, wl.cycle
            ORDER BY MIN(wl.started_at)`,
           [exerciseId, programId],
         )
         const volumes = volumeRows.map((r) => ({
           label: `B${r.block_num} W${r.week_index + 1}${runSuffix(r.cycle)}`,
-          volume: Math.round(r.volume),
+          volume: r.volume,
           blockNum: r.block_num,
           weekIndex: r.week_index,
         }))
@@ -195,7 +193,7 @@ export function useHistory(programId: string) {
         const currentE1rm = e1rmPoints.length > 0 ? e1rmPoints[e1rmPoints.length - 1].e1rm : 0
         const change = e1rmChangeFromPreviousBlock(e1rmPoints)
         const tmRows = await db.select<TmRow[]>(
-          `SELECT value FROM training_maxes WHERE exercise_id = ? ORDER BY created_at DESC LIMIT 1`,
+          `SELECT value FROM training_maxes WHERE exercise_id = ? ORDER BY created_at DESC, rowid DESC LIMIT 1`,
           [exerciseId],
         )
         const trainingMax = tmRows.length > 0 ? tmRows[0].value : 0
@@ -223,9 +221,10 @@ export function useHistory(programId: string) {
     try {
       const db = await getDb()
       const results: AllLiftsData[] = []
+      const exercises = await loadHistoryExercises(db, programId)
 
       for (const lift of MAIN_LIFTS) {
-        const exerciseId = await findMainLiftExerciseId(db, programId, lift)
+        const exerciseId = findMainLiftExerciseId(exercises, lift)
         if (!exerciseId) continue
 
         const rows = await db.select<Array<E1rmRow & { started_at: string }>>(
@@ -233,8 +232,7 @@ export function useHistory(programId: string) {
            FROM set_logs sl
            JOIN workout_logs wl ON sl.workout_log_id = wl.id
            WHERE sl.exercise_id = ? AND wl.program_id = ?
-             AND sl.weight IS NOT NULL AND sl.weight > 0
-             AND sl.reps IS NOT NULL AND sl.reps > 0
+             AND sl.is_completed = 1 AND sl.weight > 0 AND sl.reps > 0
            ORDER BY wl.started_at`,
           [exerciseId, programId],
         )

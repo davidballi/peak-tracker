@@ -9,7 +9,7 @@ export const PEAK_STRENGTH_TEMPLATE: ProgramTemplate = {
   id: 'peak-strength-v1',
   name: 'Wave Periodization',
   author: 'Forge',
-  description: 'Wave-loaded periodization: 3 working weeks + 1 deload. 4 days/week targeting squat, bench, OHP, and deadlift with technical primers, supersets, and accessories. TM progression: after each deload, add 10 lb to squat/deadlift and 5 lb to bench/OHP.',
+  description: 'Three working weeks and a deload. Train squat, bench, overhead press and deadlift with technical primers, supersets and accessories. Choose how training maxes progress in Settings.',
   days: [
     {
       id: 'day1',

@@ -60,6 +60,13 @@ fn originals() -> Vec<Migration> {
             "normalize_active_exercise_indices",
             "015_normalize_active_exercise_indices.sql"
         ),
+        migration!(16, "restore_classic", "016_restore_classic.sql"),
+        migration!(
+            17,
+            "protect_workout_cycles",
+            "017_protect_workout_cycles.sql"
+        ),
+        migration!(18, "workout_layout", "018_workout_layout.sql"),
     ]
 }
 
@@ -92,7 +99,57 @@ async fn migrator(migrations: &[Migration]) -> Result<Migrator, MigrateError> {
     .await
 }
 
-async fn select_registry(conn: &mut SqliteConnection) -> Result<Vec<Migration>, sqlx::Error> {
+// 005 would erase Classic edits before 016 could distinguish them. 006 has
+// no way to distinguish imports from genuine blocks, even across programs.
+// Connection-local guards let SQLx run the exact released scripts, including
+// normal checksum, dirty and missing-version validation and ledger writes.
+// Their lifetime is limited to this startup connection, never the plugin pool.
+async fn guard_pending_upgrades(
+    conn: &mut SqliteConnection,
+    applied: &HashMap<i64, Vec<u8>>,
+) -> Result<(), sqlx::Error> {
+    if !applied.contains_key(&1) {
+        return Ok(()); // No schema or user rows on a fresh install.
+    }
+    if !applied.contains_key(&5) {
+        sqlx::raw_sql(
+            "CREATE TEMP VIEW _preserve_classic AS
+               SELECT c.id FROM wave_configs c
+               JOIN exercises e ON e.id = c.exercise_id
+               JOIN days d ON d.id = e.day_id
+               JOIN programs p ON p.id = d.program_id
+               WHERE p.source_template_id = '531-classic-v1';
+             CREATE TEMP TRIGGER _preserve_warmups BEFORE UPDATE OF percentage, reps ON main.wave_warmups
+               WHEN OLD.wave_config_id IN (SELECT id FROM _preserve_classic)
+               BEGIN SELECT RAISE(IGNORE); END;
+             CREATE TEMP TRIGGER _preserve_week_sets BEFORE UPDATE OF percentage, reps ON main.wave_week_sets
+               WHEN OLD.wave_week_id IN (
+                 SELECT id FROM wave_weeks WHERE wave_config_id IN (SELECT id FROM _preserve_classic)
+               )
+               BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .execute(&mut *conn)
+        .await?;
+    }
+    if !applied.contains_key(&6) {
+        sqlx::raw_sql(
+            "CREATE TEMP TRIGGER _preserve_logs BEFORE UPDATE OF block_num ON main.workout_logs
+               WHEN NOT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = 6)
+               BEGIN SELECT RAISE(IGNORE); END;
+             CREATE TEMP TRIGGER _preserve_maxes BEFORE UPDATE OF block_num ON main.training_maxes
+               WHEN NOT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = 6)
+               BEGIN SELECT RAISE(IGNORE); END;
+             CREATE TEMP TRIGGER _preserve_programs BEFORE UPDATE OF block_num ON main.programs
+               WHEN NOT EXISTS (SELECT 1 FROM _sqlx_migrations WHERE version = 6)
+               BEGIN SELECT RAISE(IGNORE); END;",
+        )
+        .execute(conn)
+        .await?;
+    }
+    Ok(())
+}
+
+async fn upgrade(conn: &mut SqliteConnection) -> Result<Vec<Migration>, MigrateError> {
     let exists: bool = sqlx::query_scalar(
         "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = ?)",
     )
@@ -101,10 +158,8 @@ async fn select_registry(conn: &mut SqliteConnection) -> Result<Vec<Migration>, 
     .await?;
     let applied: HashMap<i64, Vec<u8>> = if exists {
         sqlx::query_as::<_, (i64, Vec<u8>)>(
-            "SELECT version, checksum FROM _sqlx_migrations WHERE version IN (?, ?)",
+            "SELECT version, checksum FROM _sqlx_migrations WHERE version IN (1, 5, 6, 11, 12)",
         )
-        .bind(11_i64)
-        .bind(12_i64)
         .fetch_all(&mut *conn)
         .await?
         .into_iter()
@@ -133,6 +188,8 @@ async fn select_registry(conn: &mut SqliteConnection) -> Result<Vec<Migration>, 
             }
         }
     }
+    guard_pending_upgrades(conn, &applied).await?;
+    migrator(&migrations).await?.run_direct(conn).await?;
     Ok(migrations)
 }
 
@@ -143,11 +200,10 @@ pub async fn prepare(path: &Path) -> Result<Vec<Migration>, Box<dyn std::error::
         .filename(path)
         .create_if_missing(true);
     let mut conn = SqliteConnection::connect_with(&options).await?;
-    let migrations = select_registry(&mut conn).await?;
     // Validate and migrate before exposing plugin commands. plugin-sql removes
     // its migration list before running it: after a failed load, a retry could
     // otherwise skip validation. Startup fails closed on every SQLx error.
-    migrator(&migrations).await?.run_direct(&mut conn).await?;
+    let migrations = upgrade(&mut conn).await?;
     conn.close().await?;
     Ok(migrations)
 }

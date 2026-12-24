@@ -1,6 +1,7 @@
 import { useState } from 'react'
 import { generateProgram, type Goal, type GeneratedProgram } from '../../lib/program-generator'
 import { createProgramFromBuilder } from '../../lib/seed'
+import { flushWorkoutWrites } from '../../hooks/useWorkoutLog'
 import { GoalStep } from './GoalStep'
 import { ScheduleStep } from './ScheduleStep'
 import { ReviewStep } from './ReviewStep'
@@ -20,7 +21,7 @@ export function WorkoutBuilder({ onComplete, onCancel }: WorkoutBuilderProps) {
   const [program, setProgram] = useState<GeneratedProgram | null>(null)
   const [programName, setProgramName] = useState('')
   const [saving, setSaving] = useState(false)
-  const [saveError, setSaveError] = useState(false)
+  const [saveError, setSaveError] = useState<string | null>(null)
 
   function handleGoalSelect(g: Goal) {
     setGoal(g)
@@ -42,14 +43,14 @@ export function WorkoutBuilder({ onComplete, onCancel }: WorkoutBuilderProps) {
   async function handleFinalConfirm() {
     if (!program || saving) return
     setSaving(true)
-    setSaveError(false)
+    setSaveError(null)
     try {
+      await flushWorkoutWrites()
       const programId = await createProgramFromBuilder({ ...program, name: programName })
       onComplete(programId)
     } catch (err) {
-      console.error('Failed to create program:', err)
       setSaving(false)
-      setSaveError(true)
+      setSaveError(`Could not create program: ${err instanceof Error ? err.message : String(err)}`)
     }
   }
 
@@ -68,6 +69,7 @@ export function WorkoutBuilder({ onComplete, onCancel }: WorkoutBuilderProps) {
         {/* Back button */}
         <button
           onClick={handleBack}
+          disabled={saving}
           className="bg-transparent border-none text-muted cursor-pointer min-w-[44px] min-h-[44px] flex items-center justify-center hover:text-bright active:text-bright transition-colors"
         >
           <svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.5" strokeLinecap="round" strokeLinejoin="round">

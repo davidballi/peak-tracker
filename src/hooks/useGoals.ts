@@ -1,6 +1,7 @@
 import { useState, useEffect, useCallback } from 'react'
 import { v4 as uuid } from 'uuid'
-import { getDb } from '../lib/db'
+import type Database from '@tauri-apps/plugin-sql'
+import { getDb, withTransaction } from '../lib/db'
 import { computeGoalCurrentValue, type GoalSetRow } from '../lib/goal-progress'
 import { hapticMedium } from '../lib/haptics'
 import type { GoalType } from '../types/goal'
@@ -22,11 +23,22 @@ interface GoalRow {
   id: string
   exercise_id: string
   exercise_name: string
-  goal_type: string
+  goal_type: GoalType
   target_value: number
   deadline: string | null
   achieved_at: string | null
   created_at: string
+}
+
+function completedGoalSets(db: Database, programId: string, exerciseIds: string[]) {
+  const placeholders = exerciseIds.map(() => '?').join(',')
+  return db.select<Array<GoalSetRow & { exerciseId: string }>>(
+    `SELECT sl.exercise_id AS exerciseId, sl.weight, sl.reps
+     FROM set_logs sl
+     JOIN workout_logs wl ON sl.workout_log_id = wl.id
+     WHERE wl.program_id = ? AND sl.is_completed = 1 AND sl.exercise_id IN (${placeholders})`,
+    [programId, ...exerciseIds],
+  )
 }
 
 export function useGoals(programId: string) {
@@ -51,24 +63,16 @@ export function useGoals(programId: string) {
     const setsByExercise = new Map<string, GoalSetRow[]>()
     const exerciseIds = [...new Set(rows.map((r) => r.exercise_id))]
     if (exerciseIds.length > 0) {
-      // placeholders are generated, values stay parameterized
-      const placeholders = exerciseIds.map(() => '?').join(',')
-      const setRows = await db.select<Array<{ exercise_id: string; weight: number | null; reps: number | null }>>(
-        `SELECT sl.exercise_id, sl.weight, sl.reps
-         FROM set_logs sl
-         JOIN workout_logs wl ON sl.workout_log_id = wl.id
-         WHERE wl.program_id = ? AND sl.exercise_id IN (${placeholders})`,
-        [programId, ...exerciseIds],
-      )
-      for (const r of setRows) {
-        const list = setsByExercise.get(r.exercise_id) ?? []
-        list.push({ weight: r.weight, reps: r.reps })
-        setsByExercise.set(r.exercise_id, list)
+      const setRows = await completedGoalSets(db, programId, exerciseIds)
+      for (const row of setRows) {
+        const list = setsByExercise.get(row.exerciseId)
+        if (list) list.push(row)
+        else setsByExercise.set(row.exerciseId, [row])
       }
     }
 
     const enriched: GoalWithProgress[] = rows.map((row) => {
-      const goalType = row.goal_type as GoalType
+      const goalType = row.goal_type
       const currentValue = computeGoalCurrentValue(goalType, setsByExercise.get(row.exercise_id) ?? [])
       const progress = row.target_value > 0 ? Math.min(100, Math.round((currentValue / row.target_value) * 100)) : 0
 
@@ -110,16 +114,31 @@ export function useGoals(programId: string) {
 
   const updateGoal = useCallback(
     async (goalId: string, updates: { targetValue?: number; deadline?: string | null }) => {
-      const db = await getDb()
-      if (updates.targetValue !== undefined) {
-        await db.execute(`UPDATE strength_goals SET target_value = ? WHERE id = ?`, [updates.targetValue, goalId])
-      }
-      if (updates.deadline !== undefined) {
-        await db.execute(`UPDATE strength_goals SET deadline = ? WHERE id = ?`, [updates.deadline, goalId])
-      }
+      await withTransaction(async (db) => {
+        const [goal] = await db.select<Omit<GoalRow, 'exercise_name'>[]>(
+          `SELECT sg.id, sg.exercise_id, sg.goal_type, sg.target_value, sg.deadline, sg.achieved_at, sg.created_at
+           FROM strength_goals sg
+           JOIN exercises e ON sg.exercise_id = e.id
+           JOIN days d ON e.day_id = d.id
+           WHERE sg.id = ? AND d.program_id = ?`,
+          [goalId, programId],
+        )
+        if (!goal) throw new Error('Goal no longer exists')
+        const target = updates.targetValue ?? goal.target_value
+        const deadline = updates.deadline === undefined ? goal.deadline : updates.deadline
+        let achievedAt = goal.achieved_at
+        if (achievedAt && target !== goal.target_value) {
+          const sets = await completedGoalSets(db, programId, [goal.exercise_id])
+          if (computeGoalCurrentValue(goal.goal_type, sets) < target) achievedAt = null
+        }
+        await db.execute(
+          `UPDATE strength_goals SET target_value = ?, deadline = ?, achieved_at = ? WHERE id = ?`,
+          [target, deadline, achievedAt, goalId],
+        )
+      })
       await loadGoals()
     },
-    [loadGoals],
+    [loadGoals, programId],
   )
 
   const deleteGoal = useCallback(
@@ -137,8 +156,12 @@ export function useGoals(programId: string) {
 
     for (const goal of goals) {
       if (!goal.achievedAt && goal.currentValue >= goal.targetValue) {
-        await db.execute(`UPDATE strength_goals SET achieved_at = datetime('now') WHERE id = ?`, [goal.id])
-        achieved.push(goal)
+        const result = await db.execute(
+          `UPDATE strength_goals SET achieved_at = datetime('now')
+           WHERE id = ? AND target_value = ? AND achieved_at IS NULL`,
+          [goal.id, goal.targetValue],
+        )
+        if (result.rowsAffected) achieved.push(goal)
       }
     }
 

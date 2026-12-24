@@ -1,4 +1,6 @@
-import { getDb } from './db'
+import { invoke, isTauri } from '@tauri-apps/api/core'
+import type Database from '@tauri-apps/plugin-sql'
+import { getDb, withTransaction } from './db'
 import { estimatedOneRepMax } from './calc'
 
 interface CsvRow {
@@ -46,7 +48,7 @@ export async function buildCsvString(programId: string): Promise<string> {
     [programId],
   )
 
-  const header = 'date,block,week,cycle,day,exercise,set,weight,reps,e1rm'
+  const header = 'date,block,week,cycle,day,exercise,set,weight_lb,reps,e1rm_lb'
   const lines = rows.map((r) => {
     const date = r.started_at.split(/[T ]/)[0]
     const week = r.week_index + 1
@@ -71,6 +73,7 @@ export async function buildCsvString(programId: string): Promise<string> {
 
 interface SetLogRow {
   id: string
+  workout_log_id: string
   exercise_id: string
   set_index: number
   weight: number | null
@@ -81,11 +84,13 @@ interface SetLogRow {
 
 interface WorkoutLogRow {
   id: string
+  program_id: string
   day_id: string
   block_num: number
   week_index: number
   cycle: number
   started_at: string
+  athletic_warmups: number | null
 }
 
 interface TrainingMaxRow {
@@ -99,7 +104,7 @@ interface TrainingMaxRow {
 
 interface NoteRow {
   id: string
-  exercise_id: string
+  exercise_id: string | null
   workout_log_id: string | null
   note: string
   created_at: string
@@ -120,8 +125,7 @@ interface SettingRow {
   value: string
 }
 
-export async function buildJsonBackup(programId: string): Promise<string> {
-  const db = await getDb()
+async function readBackup(db: Database, programId: string) {
   type MetadataRow = Record<string, string | number | null>
   const programs = await db.select<MetadataRow[]>(
     'SELECT * FROM programs WHERE id = ?', [programId],
@@ -135,29 +139,55 @@ export async function buildJsonBackup(programId: string): Promise<string> {
     `SELECT e.* FROM exercises e JOIN days d ON e.day_id = d.id
      WHERE d.program_id = ? ORDER BY d.day_index, e.exercise_index`, [programId],
   )
+  const waveConfigs = await db.select<MetadataRow[]>(
+    `SELECT wc.* FROM wave_configs wc
+     JOIN exercises e ON wc.exercise_id = e.id
+     JOIN days d ON e.day_id = d.id
+     WHERE d.program_id = ? ORDER BY d.day_index, e.exercise_index`, [programId],
+  )
+  const waveWarmups = await db.select<MetadataRow[]>(
+    `SELECT wu.* FROM wave_warmups wu
+     JOIN wave_configs wc ON wu.wave_config_id = wc.id
+     JOIN exercises e ON wc.exercise_id = e.id
+     JOIN days d ON e.day_id = d.id
+     WHERE d.program_id = ? ORDER BY wu.wave_config_id, wu.set_index`, [programId],
+  )
+  const waveWeeks = await db.select<MetadataRow[]>(
+    `SELECT ww.* FROM wave_weeks ww
+     JOIN wave_configs wc ON ww.wave_config_id = wc.id
+     JOIN exercises e ON wc.exercise_id = e.id
+     JOIN days d ON e.day_id = d.id
+     WHERE d.program_id = ? ORDER BY ww.wave_config_id, ww.week_index`, [programId],
+  )
+  const waveWeekSets = await db.select<MetadataRow[]>(
+    `SELECT ws.* FROM wave_week_sets ws
+     JOIN wave_weeks ww ON ws.wave_week_id = ww.id
+     JOIN wave_configs wc ON ww.wave_config_id = wc.id
+     JOIN exercises e ON wc.exercise_id = e.id
+     JOIN days d ON e.day_id = d.id
+     WHERE d.program_id = ? ORDER BY ws.wave_week_id, ws.set_index`, [programId],
+  )
   const bodyWeight = await db.select<MetadataRow[]>(
     'SELECT id, weight, unit, logged_at FROM body_weight_log ORDER BY logged_at',
   )
 
   const workoutLogs = await db.select<WorkoutLogRow[]>(
-    `SELECT id, day_id, block_num, week_index, cycle, started_at
-     FROM workout_logs
-     WHERE program_id = ?
-     ORDER BY started_at`,
+    'SELECT * FROM workout_logs WHERE program_id = ? ORDER BY started_at, rowid',
     [programId],
   )
-
-  const workouts = []
-  for (const wl of workoutLogs) {
-    const sets = await db.select<SetLogRow[]>(
-      `SELECT id, exercise_id, set_index, weight, reps, is_completed, logged_at
-       FROM set_logs
-       WHERE workout_log_id = ?
-       ORDER BY set_index`,
-      [wl.id],
-    )
-    workouts.push({ ...wl, sets })
+  const setLogs = await db.select<SetLogRow[]>(
+    `SELECT sl.* FROM set_logs sl
+     JOIN workout_logs wl ON sl.workout_log_id = wl.id
+     WHERE wl.program_id = ? ORDER BY sl.workout_log_id, sl.set_index, sl.rowid`,
+    [programId],
+  )
+  const setsByWorkout = new Map<string, SetLogRow[]>()
+  for (const set of setLogs) {
+    const sets = setsByWorkout.get(set.workout_log_id)
+    if (sets) sets.push(set)
+    else setsByWorkout.set(set.workout_log_id, [set])
   }
+  const workouts = workoutLogs.map((log) => ({ ...log, sets: setsByWorkout.get(log.id) ?? [] }))
 
   const trainingMaxes = await db.select<TrainingMaxRow[]>(
     `SELECT tm.id, tm.exercise_id, tm.value, tm.block_num, tm.source, tm.created_at
@@ -165,17 +195,18 @@ export async function buildJsonBackup(programId: string): Promise<string> {
      JOIN exercises e ON tm.exercise_id = e.id
      JOIN days d ON e.day_id = d.id
      WHERE d.program_id = ?
-     ORDER BY tm.created_at`,
+     ORDER BY tm.created_at, tm.rowid`,
     [programId],
   )
 
   const notes = await db.select<NoteRow[]>(
     `SELECT en.id, en.exercise_id, en.workout_log_id, en.note, en.created_at
      FROM exercise_notes en
-     JOIN exercises e ON en.exercise_id = e.id
-     JOIN days d ON e.day_id = d.id
-     WHERE d.program_id = ?
-     ORDER BY en.created_at`,
+     LEFT JOIN workout_logs wl ON en.workout_log_id = wl.id
+     LEFT JOIN exercises e ON en.exercise_id = e.id
+     LEFT JOIN days d ON e.day_id = d.id
+     WHERE COALESCE(wl.program_id, d.program_id) = ?
+     ORDER BY en.created_at, en.rowid`,
     [programId],
   )
 
@@ -197,12 +228,17 @@ export async function buildJsonBackup(programId: string): Promise<string> {
     settings[row.key] = row.value
   }
 
-  const backup = {
+  return {
     exportedAt: new Date().toISOString(),
-    version: '1.1.0',
+    version: '1.2.0',
+    weightUnit: 'lb',
     program: programs[0],
     days,
     exercises,
+    waveConfigs,
+    waveWarmups,
+    waveWeeks,
+    waveWeekSets,
     bodyWeight,
     workouts,
     trainingMaxes,
@@ -210,7 +246,10 @@ export async function buildJsonBackup(programId: string): Promise<string> {
     goals,
     settings,
   }
+}
 
+export async function buildJsonBackup(programId: string): Promise<string> {
+  const backup = await withTransaction((db) => readBackup(db, programId))
   return JSON.stringify(backup, null, 2)
 }
 
@@ -219,16 +258,30 @@ export async function shareFile(
   filename: string,
   mimeType: string,
 ): Promise<void> {
-  const blob = new Blob([content], { type: mimeType })
-  const file = new File([blob], filename, { type: mimeType })
-  if (navigator.share && navigator.canShare({ files: [file] })) {
-    await navigator.share({ files: [file] })
-  } else {
-    const url = URL.createObjectURL(blob)
+  // WKWebView has no download manager and may lose transient activation
+  // while reading the backup. Let UIKit present the file directly.
+  if (isTauri()) return invoke<void>('share_export', { content, filename })
+  const file = new File([content], filename, { type: mimeType })
+  const data = { files: [file] }
+  if (navigator.share && navigator.canShare?.(data)) {
+    try {
+      await navigator.share(data)
+    } catch (error) {
+      if (!(error instanceof DOMException && error.name === 'AbortError')) throw error
+    }
+    return
+  }
+
+  if (!URL.createObjectURL || !('download' in HTMLAnchorElement.prototype)) {
+    throw new Error('File sharing is not supported on this device.')
+  }
+  const url = URL.createObjectURL(file)
+  try {
     const a = document.createElement('a')
     a.href = url
     a.download = filename
     a.click()
-    URL.revokeObjectURL(url)
+  } finally {
+    setTimeout(() => URL.revokeObjectURL(url), 0)
   }
 }

@@ -2,6 +2,7 @@ import { useState, useEffect } from 'react'
 import { motion } from 'framer-motion'
 import { getDb } from '../../lib/db'
 import { MAX_WEIGHT, MAX_REPS } from '../../lib/calc'
+import { displayWeight, storedWeight, useWeightUnit } from '../../lib/units'
 import type { GoalType } from '../../types/goal'
 import type { GoalWithProgress } from '../../hooks/useGoals'
 
@@ -22,8 +23,12 @@ export function GoalEditor({ programId, editingGoal, onSave, onUpdate, onClose }
   const [exercises, setExercises] = useState<ExRow[]>([])
   const [exerciseId, setExerciseId] = useState(editingGoal?.exerciseId ?? '')
   const [goalType, setGoalType] = useState<GoalType>(editingGoal?.goalType ?? 'e1rm')
-  const [targetValue, setTargetValue] = useState(String(editingGoal?.targetValue ?? ''))
+  const unit = useWeightUnit()
+  const initialTarget = editingGoal && (goalType === 'reps' ? editingGoal.targetValue : displayWeight(editingGoal.targetValue, unit))
+  const [targetValue, setTargetValue] = useState(String(initialTarget ?? ''))
   const [deadline, setDeadline] = useState(editingGoal?.deadline ?? '')
+  const [saving, setSaving] = useState(false)
+  const [error, setError] = useState<string | null>(null)
 
   useEffect(() => {
     async function loadExercises() {
@@ -43,21 +48,31 @@ export function GoalEditor({ programId, editingGoal, onSave, onUpdate, onClose }
     loadExercises()
   }, [programId, editingGoal])
 
-  function handleSubmit() {
-    const val = parseFloat(targetValue)
-    if (!Number.isFinite(val) || val <= 0 || !exerciseId) return
-    const maxVal = goalType === 'reps' ? MAX_REPS : MAX_WEIGHT
-    const clamped = Math.min(val, maxVal)
-
-    if (editingGoal) {
-      onUpdate(editingGoal.id, {
-        targetValue: clamped,
-        deadline: deadline || null,
-      })
-    } else {
-      onSave(exerciseId, goalType, clamped, deadline || null)
+  async function handleSubmit() {
+    const val = Number(targetValue.replace(',', '.'))
+    if (!Number.isFinite(val) || val <= 0 || !exerciseId) {
+      setError('Select an exercise and enter a positive target.')
+      return
     }
-    onClose()
+    // A deadline-only edit must not round-trip a stored target through the display precision.
+    const target = editingGoal && val === initialTarget
+      ? editingGoal.targetValue
+      : goalType === 'reps' ? Math.min(val, MAX_REPS) : Math.min(storedWeight(val, unit), MAX_WEIGHT)
+
+    setSaving(true)
+    setError(null)
+    try {
+      if (editingGoal) {
+        await onUpdate(editingGoal.id, { targetValue: target, deadline: deadline || null })
+      } else {
+        await onSave(exerciseId, goalType, target, deadline || null)
+      }
+      onClose()
+    } catch (err) {
+      setError(err instanceof Error ? err.message : 'Unable to save goal')
+    } finally {
+      setSaving(false)
+    }
   }
 
   return (
@@ -92,7 +107,7 @@ export function GoalEditor({ programId, editingGoal, onSave, onUpdate, onClose }
             <select
               value={exerciseId}
               onChange={(e) => setExerciseId(e.target.value)}
-              className="w-full bg-bg border border-border-elevated rounded-lg text-bright p-2 text-[18px]"
+              className="w-full min-h-[44px] bg-bg border border-border-elevated rounded-lg text-bright p-2 text-[18px]"
             >
               {exercises.map((ex) => (
                 <option key={ex.id} value={ex.id}>{ex.name}</option>
@@ -123,17 +138,18 @@ export function GoalEditor({ programId, editingGoal, onSave, onUpdate, onClose }
 
         {/* Target value */}
         <div className="mb-3">
-          <label className="text-[17px] text-muted block mb-1">
-            Target {goalType === 'reps' ? '(reps)' : '(lb)'}
+          <label htmlFor="goal-target" className="text-[17px] text-muted block mb-1">
+            Target ({goalType === 'reps' ? 'reps' : unit})
           </label>
           <input
+            id="goal-target"
             type="text"
             inputMode="decimal"
             value={targetValue}
             onChange={(e) => setTargetValue(e.target.value)}
             onFocus={(e) => e.currentTarget.select()}
-            className="w-full bg-bg border border-border-elevated rounded-lg text-accent p-2 text-[18px] font-mono focus:border-accent outline-none"
-            placeholder={goalType === 'reps' ? 'e.g. 10' : 'e.g. 350'}
+            className="w-full min-h-[44px] bg-bg border border-border-elevated rounded-lg text-accent p-2 text-[18px] font-mono focus:border-accent outline-none"
+            placeholder={goalType === 'reps' ? 'e.g. 10' : unit === 'kg' ? 'e.g. 160' : 'e.g. 350'}
             autoFocus
           />
         </div>
@@ -145,13 +161,14 @@ export function GoalEditor({ programId, editingGoal, onSave, onUpdate, onClose }
             type="date"
             value={deadline}
             onChange={(e) => setDeadline(e.target.value)}
-            className="w-full bg-bg border border-border-elevated rounded-lg text-bright p-2 text-[18px] focus:border-accent outline-none"
+            className="w-full min-h-[44px] bg-bg border border-border-elevated rounded-lg text-bright p-2 text-[18px] focus:border-accent outline-none"
           />
         </div>
 
-        {/* Actions */}
+        {error && <div role="alert" className="mb-3 text-danger text-[16px]">{error}</div>}
         <div className="flex gap-2">
           <button
+            disabled={saving}
             onClick={handleSubmit}
             className="flex-1 py-2.5 border-none rounded-lg cursor-pointer bg-success text-white text-[19px] font-semibold"
           >

@@ -5,8 +5,7 @@
 - Apple Developer Program membership ($99/year)
 - Xcode 15+ with iOS 14.0+ SDK
 - Rust toolchain via rustup
-- Node.js 20+
-
+- Node.js 22.13+ (with `node:sqlite` support) or Node.js 24+
 ---
 
 ## 1. Signing Setup (Apple Developer Portal)

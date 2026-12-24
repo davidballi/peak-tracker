@@ -1,6 +1,6 @@
 import { v4 as uuid } from 'uuid'
-import { getDb, withWriteLock } from './db'
-import workoutData from '../../public/workout-history.json'
+import type Database from '@tauri-apps/plugin-sql'
+import { withTransaction } from './db'
 
 export interface ImportSet {
   weight: number
@@ -18,8 +18,6 @@ export interface ImportWorkout {
   day: number
   exercises: ImportExercise[]
 }
-
-const rawWorkouts = workoutData as ImportWorkout[]
 
 /**
  * Deduplicate exercises within a single workout (merge sets for same-name exercises).
@@ -66,17 +64,14 @@ export function mergeWorkouts(data: ImportWorkout[]): ImportWorkout[] {
   return Array.from(map.values())
 }
 
-const workouts = mergeWorkouts(rawWorkouts)
-
-export async function importWorkoutHistory(programId: string): Promise<number> {
-  if (!workouts || workouts.length === 0) return 0
-
-  const db = await getDb()
-  return withWriteLock(() => _importWorkouts(db, programId, workouts))
+export async function importWorkoutHistory(programId: string, data: ImportWorkout[]): Promise<number> {
+  if (!data.length) return 0
+  const workouts = mergeWorkouts(data)
+  return withTransaction(db => _importWorkouts(db, programId, workouts))
 }
 
 async function _importWorkouts(
-  db: Awaited<ReturnType<typeof getDb>>,
+  db: Database,
   programId: string,
   data: ImportWorkout[],
 ): Promise<number> {

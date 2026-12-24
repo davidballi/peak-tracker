@@ -1,6 +1,8 @@
 import { useState } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import { ConfirmModal } from '../ui/ConfirmModal'
+import { displayWeight, useWeightUnit } from '../../lib/units'
+import { localDateKey } from '../../lib/history-stats'
 import type { GoalWithProgress } from '../../hooks/useGoals'
 
 interface GoalCardProps {
@@ -10,12 +12,15 @@ interface GoalCardProps {
 }
 
 const GOAL_TYPE_LABELS = { e1rm: 'Est 1RM', weight: 'Weight', reps: 'Reps' }
-const GOAL_TYPE_UNITS = { e1rm: 'lb', weight: 'lb', reps: 'reps' }
 
 export function GoalCard({ goal, onEdit, onDelete }: GoalCardProps) {
   const [showDeleteConfirm, setShowDeleteConfirm] = useState(false)
+  const unit = useWeightUnit()
+  const reps = goal.goalType === 'reps'
+  const current = reps ? goal.currentValue : displayWeight(goal.currentValue, unit)
+  const target = reps ? goal.targetValue : displayWeight(goal.targetValue, unit)
   const isAchieved = !!goal.achievedAt
-  const isPastDeadline = goal.deadline && !isAchieved && new Date(goal.deadline) < new Date()
+  const isPastDeadline = goal.deadline && !isAchieved && goal.deadline < localDateKey(new Date())
 
   return (
     <div
@@ -41,7 +46,7 @@ export function GoalCard({ goal, onEdit, onDelete }: GoalCardProps) {
       <div className="mb-2">
         <div className="flex justify-between text-[16px] mb-1">
           <span className="text-muted">
-            {goal.currentValue} / {goal.targetValue} {GOAL_TYPE_UNITS[goal.goalType]}
+            {current} / {target} {reps ? 'reps' : unit}
           </span>
           <span className={`font-bold ${isAchieved ? 'text-accent' : 'text-muted'}`}>
             {goal.progress}%
@@ -59,7 +64,7 @@ export function GoalCard({ goal, onEdit, onDelete }: GoalCardProps) {
       {goal.deadline && (
         <div className={`text-[16px] mb-2 ${isPastDeadline ? 'text-danger' : 'text-faint'}`}>
           {isAchieved ? 'Achieved' : isPastDeadline ? 'Past deadline' : 'Deadline'}:{' '}
-          {new Date(goal.deadline).toLocaleDateString()}
+          {new Date(`${goal.deadline}T00:00:00`).toLocaleDateString()}
         </div>
       )}
 

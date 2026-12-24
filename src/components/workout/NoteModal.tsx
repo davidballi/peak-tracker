@@ -1,19 +1,14 @@
-import { useState, useEffect } from 'react'
+import { useState, useEffect, useCallback, useRef } from 'react'
 import { motion } from 'framer-motion'
-
-interface NoteEntry {
-  id: string
-  note: string
-  blockNum?: number
-  weekIndex?: number
-}
+import { createLatestRequest } from '../../lib/history-stats'
+import type { NoteEntry } from '../../hooks/useNotes'
 
 interface NoteModalProps {
   type: 'workout' | 'exercise'
   title: string
   subtitle: string
   currentNote: string
-  onSave: (note: string) => void
+  onSave: (note: string) => Promise<void>
   onClose: () => void
   loadPreviousNotes: () => Promise<NoteEntry[]>
 }
@@ -29,26 +24,70 @@ export function NoteModal({
 }: NoteModalProps) {
   const [text, setText] = useState(currentNote)
   const [previousNotes, setPreviousNotes] = useState<NoteEntry[]>([])
+  const [previousError, setPreviousError] = useState<string | null>(null)
+  const [saveError, setSaveError] = useState<string | null>(null)
+  const [saving, setSaving] = useState(false)
+  const savingRef = useRef(false)
+  const mounted = useRef(true)
+  const requests = useRef(createLatestRequest())
 
-  useEffect(() => {
-    loadPreviousNotes().then(setPreviousNotes)
+  const loadPrevious = useCallback(async () => {
+    const request = requests.current.begin()
+    setPreviousError(null)
+    try {
+      const notes = await loadPreviousNotes()
+      if (request.isCurrent()) setPreviousNotes(notes)
+    } catch (cause) {
+      if (!request.isCurrent()) return
+      setPreviousNotes([])
+      setPreviousError(cause instanceof Error ? cause.message : 'Unable to load previous notes')
+    }
   }, [loadPreviousNotes])
 
-  function handleSave() {
-    onSave(text)
-    onClose()
+  useEffect(() => {
+    mounted.current = true
+    void loadPrevious()
+    return () => {
+      mounted.current = false
+      requests.current.invalidate()
+    }
+  }, [loadPrevious])
+
+  async function handleSave() {
+    if (savingRef.current) return
+    savingRef.current = true
+    setSaving(true)
+    setSaveError(null)
+    try {
+      await onSave(text)
+      if (mounted.current) onClose()
+    } catch (cause) {
+      if (mounted.current) {
+        setSaveError(cause instanceof Error ? cause.message : 'Unable to save note')
+      }
+    } finally {
+      savingRef.current = false
+      if (mounted.current) setSaving(false)
+    }
   }
+
+  const error = saveError ?? previousError
+  const blocked = saving
 
   return (
     <motion.div
       className="fixed inset-0 bg-black/70 z-[200] flex items-end justify-center"
-      onClick={(e) => { if (e.target === e.currentTarget) onClose() }}
+      onClick={(e) => { if (e.target === e.currentTarget && !blocked) onClose() }}
       initial={{ opacity: 0 }}
       animate={{ opacity: 1 }}
       exit={{ opacity: 0 }}
       transition={{ duration: 0.2 }}
     >
       <motion.div
+        role="dialog"
+        aria-modal="true"
+        aria-label={title}
+        aria-busy={saving || undefined}
         className="w-full max-w-[500px] bg-card border-t-2 border-accent rounded-t-2xl p-4 pb-6 shadow-modal"
         initial={{ y: '100%' }}
         animate={{ y: 0 }}
@@ -62,6 +101,7 @@ export function NoteModal({
           </div>
           <button
             onClick={onClose}
+            disabled={blocked}
             className="bg-transparent border-none text-dim text-xl cursor-pointer min-w-[44px] min-h-[44px] flex items-center justify-center"
           >
             ×
@@ -80,6 +120,12 @@ export function NoteModal({
           autoFocus
           className="w-full min-h-[100px] bg-bg border border-border-elevated rounded-lg text-bright p-3 text-[18px] resize-y leading-relaxed focus:border-accent outline-none"
         />
+
+        {error && (
+          <div role="alert" className="mt-2 text-danger text-[16px]">
+            {error}
+          </div>
+        )}
 
         {previousNotes.length > 0 && (
           <div className="mt-2.5">
@@ -107,14 +153,16 @@ export function NoteModal({
 
         <div className="flex gap-2 mt-3">
           <button
-            onClick={handleSave}
-            className="flex-1 py-2.5 border-none rounded-lg cursor-pointer bg-success text-white text-[19px] font-semibold"
+            onClick={() => { void handleSave() }}
+            disabled={blocked}
+            className="flex-1 py-2.5 border-none rounded-lg cursor-pointer bg-success text-white text-[19px] font-semibold disabled:opacity-50"
           >
-            Save
+            {saving ? 'Saving…' : 'Save'}
           </button>
           <button
             onClick={onClose}
-            className="px-4 py-2.5 border border-border-elevated rounded-lg cursor-pointer bg-transparent text-muted text-[19px]"
+            disabled={blocked}
+            className="px-4 py-2.5 border border-border-elevated rounded-lg cursor-pointer bg-transparent text-muted text-[19px] disabled:opacity-50"
           >
             Cancel
           </button>

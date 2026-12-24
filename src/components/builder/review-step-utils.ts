@@ -1,6 +1,8 @@
 import type { GeneratedExercise } from '../../lib/program-generator'
 import type { ExerciseFormData } from '../programs/ExerciseEditor'
 import { v4 as uuid } from 'uuid'
+import type { WeightUnit } from '../../lib/calc'
+import { displayWeight } from '../../lib/units'
 
 export interface TaggedExercise {
   exercise: GeneratedExercise
@@ -31,10 +33,10 @@ export function exerciseToFormData(ex: GeneratedExercise): ExerciseFormData {
   }
 }
 
-export function formDataToExercise(formData: ExerciseFormData): GeneratedExercise {
+export function formDataToExercise(formData: ExerciseFormData, existingKey?: string): GeneratedExercise {
   return {
     name: formData.name,
-    key: formData.name.toLowerCase().replace(/[^a-z0-9]/g, '_'),
+    key: existingKey ?? formData.name.toLowerCase().replace(/[^a-z0-9]/g, '_'),
     category: formData.category,
     sets: formData.isWave ? 0 : formData.sets,
     reps: formData.isWave ? 0 : formData.reps,
@@ -45,10 +47,10 @@ export function formDataToExercise(formData: ExerciseFormData): GeneratedExercis
   }
 }
 
-export function exerciseSummary(ex: GeneratedExercise): string {
+export function exerciseSummary(ex: GeneratedExercise, unit: WeightUnit): string {
   if (ex.isWave) {
-    return `Wave \u00b7 TM: ${ex.baseMax}`
+    return `Wave \u00b7 TM: ${displayWeight(ex.baseMax, unit)} ${unit}`
   }
-  const weightStr = ex.defaultWeight > 0 ? ` @ ${ex.defaultWeight} lb` : ''
+  const weightStr = ex.defaultWeight > 0 ? ` @ ${displayWeight(ex.defaultWeight, unit)} ${unit}` : ''
   return `${ex.sets}\u00d7${ex.reps}${weightStr}`
 }

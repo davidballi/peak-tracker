@@ -125,7 +125,24 @@ describe('workout session persistence', () => {
     session.clear('lift', 0)
     await session.flush()
     expect(save.mock.calls).toHaveLength(3)
-    expect(save.mock.calls[2]).toEqual(['a', expect.objectContaining({ weight: 0, reps: 5 }), true])
+    expect(save.mock.calls[2]).toEqual(['a', expect.objectContaining({ weight: 0, reps: 5 }), true, expect.any(Number)])
+  })
+
+  it('retains the completion time when a failed save is retried the next day', async () => {
+    const save = vi.fn().mockRejectedValueOnce(new Error('disk full')).mockResolvedValue(undefined)
+    const session = createWorkoutSession(async () => ({ id: 'a', logs: {} }), save)
+    await session.load()
+    const tapped = Date.parse('2026-02-01T23:59:59Z')
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(tapped)
+    try {
+      session.toggle('lift', 0, 100, 5)
+      await expect(session.flush()).rejects.toThrow('disk full')
+      clock.mockReturnValue(tapped + 10000)
+      await session.retry()
+      expect(save.mock.calls[1][3]).toBe(tapped)
+    } finally {
+      clock.mockRestore()
+    }
   })
 
   it('retains failed writes and retries in order before permitting progression', async () => {

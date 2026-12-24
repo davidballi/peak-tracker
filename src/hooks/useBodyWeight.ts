@@ -1,9 +1,10 @@
 import { useState, useCallback, useEffect, useRef, useMemo } from 'react'
 import { v4 as uuid } from 'uuid'
-import { getDb, withWriteLock } from '../lib/db'
+import { getDb, withTransaction } from '../lib/db'
+import { storedWeight, useWeightUnit } from '../lib/units'
 import { useSettingsStore } from '../store/settingsStore'
 import type { UnitSystem } from '../store/settingsStore'
-import { bodyWeightSummary, createLatestRequest } from '../lib/history-stats'
+import { bodyWeightSummary, createLatestRequest, localDateKey } from '../lib/history-stats'
 
 export interface BodyWeightEntry {
   id: string
@@ -24,7 +25,7 @@ export function useBodyWeight() {
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
   const requests = useRef(createLatestRequest())
-  const unit = useSettingsStore((s) => s.raw.unit_system === 'kg' ? 'kg' : 'lb')
+  const unit = useWeightUnit()
 
   const loadHistory = useCallback(async () => {
     const request = requests.current.begin()
@@ -60,21 +61,19 @@ export function useBodyWeight() {
       setError(null)
       try {
         if (!Number.isFinite(weight) || weight <= 0) throw new Error('Enter a positive body weight')
-        await withWriteLock(async () => {
-          const db = await getDb()
-          const today = new Date().toISOString().split('T')[0]
+        const today = localDateKey(new Date())
+        const pounds = String(storedWeight(weight, unit))
+        await withTransaction(async (db) => {
           await db.execute(
             `INSERT OR REPLACE INTO body_weight_log (id, weight, unit, logged_at) VALUES (?, ?, ?, ?)`,
             [uuid(), weight, unit, today],
           )
-          // Settings use canonical pounds; measurement rows preserve input units.
-          const lbValue = unit === 'kg' ? weight / 0.45359237 : weight
           await db.execute(
             `INSERT OR REPLACE INTO user_settings (key, value) VALUES ('body_weight', ?)`,
-            [String(lbValue)],
+            [pounds],
           )
-          useSettingsStore.getState().updateSetting('body_weight', String(lbValue))
         })
+        useSettingsStore.getState().updateSetting('body_weight', pounds)
         await loadHistory()
       } catch (err) {
         setError(err instanceof Error ? err.message : 'Unable to save body weight')

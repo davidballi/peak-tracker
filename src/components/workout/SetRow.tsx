@@ -1,7 +1,8 @@
-import { useState } from 'react'
+import { useRef, useState } from 'react'
 import type { ComputedSet } from '../../lib/wave'
 import type { SetLogState } from '../../hooks/useWorkoutLog'
 import { calculatePlates } from '../../lib/calc'
+import { displayWeight, storedWeight, useWeightUnit } from '../../lib/units'
 import { hapticLight } from '../../lib/haptics'
 import type { movement } from '../../lib/athletic'
 
@@ -35,10 +36,13 @@ export function SetRow({
   onClear,
 }: SetRowProps) {
   const [confirmClear, setConfirmClear] = useState(false)
-  const [emptyLoad, setEmptyLoad] = useState(false)
+  const [draft, setDraft] = useState<string | null>(null)
+  const unit = useWeightUnit()
+  const unitName = unit === 'kg' ? 'kilograms' : 'pounds'
 
   const isCompleted = logState?.isCompleted ?? false
-  const displayWeight = mode?.repsOnly || emptyLoad ? 0 : logState?.weight ?? set.weight
+  const weight = mode?.repsOnly ? 0 : logState?.weight ?? set.weight
+  const initialWeight = useRef(weight)
   const displayReps = logState?.reps ?? set.reps
   const hasData = logState !== undefined && (logState.weight != null || logState.reps != null)
 
@@ -48,7 +52,7 @@ export function SetRow({
         <div className="flex items-center justify-center gap-2 p-[5px_6px] rounded-[5px] bg-danger/[0.09]">
           <span className="text-[17px] text-danger font-semibold">Clear?</span>
           <button
-            onClick={() => { onClear(exerciseId, set.index); setEmptyLoad(false); setConfirmClear(false) }}
+            onClick={() => { onClear(exerciseId, set.index); setDraft(null); setConfirmClear(false) }}
             className="bg-danger border-none rounded-[5px] text-white px-3 py-1 text-[17px] font-semibold cursor-pointer min-h-[44px]"
           >
             Yes
@@ -75,8 +79,8 @@ export function SetRow({
         <button
           onClick={() => {
             hapticLight()
-            setEmptyLoad(false)
-            onToggleComplete(exerciseId, set.index, displayWeight, displayReps)
+            setDraft(null)
+            onToggleComplete(exerciseId, set.index, weight, displayReps)
           }}
           className={`min-w-[44px] min-h-[44px] flex items-center justify-center cursor-pointer shrink-0`}
         >
@@ -107,26 +111,32 @@ export function SetRow({
         {mode?.repsOnly ? <span className="flex-1 text-muted">Reps</span> : <>
         <div className="min-w-0 flex-1 flex items-center gap-0.5">
           {mode?.bodyweight && <button disabled={isCompleted}
-            onClick={() => { setEmptyLoad(false); onWeightChange(exerciseId, set.index, '0') }}
+            onClick={() => { setDraft(null); onWeightChange(exerciseId, set.index, '0') }}
             className="min-h-[44px] min-w-[44px] text-muted aria-pressed:text-accent active:text-accent"
-            aria-pressed={displayWeight === 0}>BW</button>}
+            aria-pressed={weight === 0}>BW</button>}
           <input
-            aria-label={mode?.bodyweight ? 'Added pounds' : 'Weight in pounds'}
+            aria-label={`${mode?.bodyweight ? 'Added' : 'Weight in'} ${unitName}`}
             type="text"
             inputMode="decimal"
-            value={emptyLoad ? '' : displayWeight}
+            value={draft ?? displayWeight(weight, unit)}
             onChange={(e) => {
-              const blank = !!mode?.bodyweight && e.target.value === ''
-              setEmptyLoad(blank)
-              onWeightChange(exerciseId, set.index, blank ? '0' : e.target.value)
+              const text = e.target.value.replace(',', '.')
+              if (!/^\d*\.?\d{0,2}$/.test(text)) return
+              setDraft(text)
+              const value = text === '' || text === '.'
+                ? (mode?.bodyweight ? '0' : '')
+                : String(Number(text) === displayWeight(initialWeight.current, unit)
+                  ? initialWeight.current : storedWeight(Number(text), unit))
+              onWeightChange(exerciseId, set.index, value)
             }}
-            onFocus={(e) => e.currentTarget.select()}
+            onBlur={() => setDraft(null)}
+            onFocus={(e) => { initialWeight.current = weight; e.currentTarget.select() }}
             readOnly={isCompleted}
             className={`min-w-0 w-full bg-bg border border-border rounded px-1.5 py-2 text-[18px] font-mono text-right outline-none ${
               isCompleted ? 'text-success opacity-60' : 'text-bright focus:border-accent'
             }`}
           />
-          <span className="text-[9px] text-faint shrink-0">lb</span>
+          <span className="text-[11px] text-muted shrink-0">{unit}</span>
         </div>
 
         <span className="text-faint text-[17px]">×</span>
@@ -163,17 +173,17 @@ export function SetRow({
           </button>
         )}
       </div>
-      {!mode?.bodyweight && displayWeight != null && displayWeight > barWeight && (() => {
-        const plates = calculatePlates(displayWeight, barWeight, availablePlates)
-        if (plates.length === 0) return null
+      {!mode?.bodyweight && weight > barWeight && (() => {
+        const plates = calculatePlates(weight, barWeight, availablePlates)
+        if (plates.length === 0) return <div className="pl-[58px] pb-1 text-xs text-muted">No exact plate combination</div>
         return (
           <div className="flex items-center gap-1 pl-[58px] pb-1">
             {plates.map((plate, i) => (
               <span key={i} className="px-1 py-0.5 bg-border/50 rounded text-[11px] text-faint font-mono">
-                {plate}
+                {displayWeight(plate, unit)}
               </span>
             ))}
-            <span className="text-[10px] text-faint ml-0.5">per side</span>
+            <span className="text-[11px] text-muted ml-0.5">{unit} per side</span>
           </div>
         )
       })()}

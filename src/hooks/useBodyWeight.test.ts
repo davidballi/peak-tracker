@@ -1,11 +1,14 @@
-import { beforeEach, describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 const host = vi.hoisted(() => ({ values: [] as unknown[], effects: [] as (() => void)[] }))
 const db = vi.hoisted(() => ({ select: vi.fn(), execute: vi.fn() }))
 const settings = vi.hoisted(() => ({ updateSetting: vi.fn() }))
 vi.mock('../lib/db', () => ({
   getDb: async () => db,
-  withWriteLock: (fn: () => Promise<unknown>) => fn(),
+  withTransaction: async (fn: (connection: typeof db) => Promise<void>) => {
+    await fn(db)
+    expect(settings.updateSetting).not.toHaveBeenCalled()
+  },
 }))
 vi.mock('../store/settingsStore', () => ({
   useSettingsStore: Object.assign(() => 'kg', { getState: () => settings }),
@@ -31,6 +34,11 @@ beforeEach(() => {
   settings.updateSetting.mockReset()
 })
 
+afterEach(() => {
+  vi.useRealTimers()
+  vi.unstubAllEnvs()
+})
+
 describe('body weight persistence and loading', () => {
   it('finishes loading on failure and clears the error on successful retry', async () => {
     const bodyWeight = useBodyWeight()
@@ -43,8 +51,11 @@ describe('body weight persistence and loading', () => {
   })
 
   it('stores entered units while keeping settings in canonical pounds', async () => {
+    vi.stubEnv('TZ', 'America/Los_Angeles')
+    vi.useFakeTimers()
+    vi.setSystemTime(new Date('2026-06-02T01:00:00Z'))
     await useBodyWeight().logWeight(100, 'kg')
-    expect(db.execute.mock.calls[0][1]).toEqual([expect.any(String), 100, 'kg', expect.any(String)])
+    expect(db.execute.mock.calls[0][1]).toEqual([expect.any(String), 100, 'kg', '2026-06-01'])
     const pounds = Number(db.execute.mock.calls[1][1][0])
     expect(pounds).toBeCloseTo(220.462262, 5)
     expect(settings.updateSetting).toHaveBeenCalledWith('body_weight', String(pounds))

@@ -5,6 +5,8 @@ const host = process.env.TAURI_DEV_HOST
 
 export default defineConfig({
   plugins: [react()],
+  // Older Notes exports may still exist under public/. Never ship them.
+  publicDir: false,
   clearScreen: false,
   server: {
     port: 1420,

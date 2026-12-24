@@ -2,7 +2,9 @@ import { useState, useEffect, useCallback } from 'react'
 import { AnimatePresence } from 'framer-motion'
 import { v4 as uuid } from 'uuid'
 import { getDb, withTransaction } from '../../lib/db'
-import { insertDefaultWaveConfig } from '../../lib/wave-defaults'
+import { saveWaveConfig } from '../../lib/seed'
+import { displayWeight, useWeightUnit } from '../../lib/units'
+import { changeDayOrder, checkDayDeletion } from './program-days'
 import { CATEGORY_CONFIG } from '../../lib/constants'
 import { ExerciseEditor, type ExerciseFormData } from './ExerciseEditor'
 import type { ExerciseCategory } from '../../types/program'
@@ -35,9 +37,13 @@ interface ExRow {
   default_weight: number
   note: string
   is_wave: number
+  current_max: number | null
 }
 
 export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onChanged }: ProgramBuilderProps) {
+  const unit = useWeightUnit()
+  const [error, setError] = useState<string | null>(null)
+  const [busy, setBusy] = useState(false)
   const [days, setDays] = useState<DayRow[]>([])
   const [exercises, setExercises] = useState<Map<string, ExRow[]>>(new Map())
   const [archivedExercises, setArchivedExercises] = useState<Map<string, ExRow[]>>(new Map())
@@ -46,53 +52,68 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
   const [editingDay, setEditingDay] = useState<string | null>(null)
   const [dayEditValue, setDayEditValue] = useState({ name: '', subtitle: '', focus: '' })
   const [programName, setProgramName] = useState('')
-  const [pendingDeleteDay, setPendingDeleteDay] = useState<{ id: string; name: string; logCount: number } | null>(null)
+  const [pendingDeleteDay, setPendingDeleteDay] = useState<DayRow | null>(null)
   const [pendingDeleteExercise, setPendingDeleteExercise] = useState<{ id: string; dayId: string; name: string; logCount: number } | null>(null)
 
   const loadProgram = useCallback(async () => {
     const db = await getDb()
 
     const pRows = await db.select<Array<{ name: string }>>(`SELECT name FROM programs WHERE id = ?`, [programId])
-    if (pRows.length > 0) setProgramName(pRows[0].name)
+    if (!pRows.length) throw new Error('Program not found.')
 
     const dayRows = await db.select<DayRow[]>(
-      `SELECT id, day_index, name, subtitle, focus FROM days WHERE program_id = ? ORDER BY day_index`,
+      `SELECT id, day_index, name, subtitle, focus FROM days WHERE program_id = ? ORDER BY day_index, rowid`,
       [programId],
     )
-    setDays(dayRows)
-
     const exMap = new Map<string, ExRow[]>()
     const archivedMap = new Map<string, ExRow[]>()
-    for (const day of dayRows) {
-      const exRows = await db.select<ExRow[]>(
-        `SELECT id, day_id, exercise_index, exercise_key, name, category, sets, reps, default_weight, note, is_wave
-         FROM exercises WHERE day_id = ? AND archived_at IS NULL ORDER BY exercise_index, rowid`,
-        [day.id],
-      )
-      exMap.set(day.id, exRows)
-
-      const archivedRows = await db.select<ExRow[]>(
-        `SELECT id, day_id, exercise_index, exercise_key, name, category, sets, reps, default_weight, note, is_wave
-         FROM exercises WHERE day_id = ? AND archived_at IS NOT NULL ORDER BY name`,
-        [day.id],
-      )
-      archivedMap.set(day.id, archivedRows)
+    const rows = await db.select<Array<ExRow & { archived_at: string | null }>>(
+      `SELECT e.id, e.day_id, e.exercise_index, e.exercise_key, e.name, e.category, e.sets, e.reps,
+         e.default_weight, e.note, e.is_wave, e.archived_at, COALESCE(
+           (SELECT value FROM training_maxes WHERE exercise_id = e.id ORDER BY created_at DESC, rowid DESC LIMIT 1),
+           wc.base_max
+         ) AS current_max
+       FROM exercises e JOIN days d ON d.id = e.day_id
+       LEFT JOIN wave_configs wc ON wc.exercise_id = e.id
+       WHERE d.program_id = ?
+       ORDER BY CASE WHEN e.archived_at IS NOT NULL THEN e.name END, e.exercise_index, e.rowid`,
+      [programId],
+    )
+    for (const ex of rows) {
+      const map = ex.archived_at === null ? exMap : archivedMap
+      const entries = map.get(ex.day_id)
+      if (entries) entries.push(ex)
+      else map.set(ex.day_id, [ex])
     }
+    setProgramName(pRows[0].name)
+    setDays(dayRows)
     setExercises(exMap)
     setArchivedExercises(archivedMap)
   }, [programId])
 
+  const runAction = useCallback(async (action: () => Promise<void>) => {
+    setBusy(true)
+    setError(null)
+    try {
+      await action()
+    } catch (cause) {
+      setError(cause instanceof Error ? cause.message : String(cause))
+    } finally {
+      setBusy(false)
+    }
+  }, [])
+
   useEffect(() => {
-    loadProgram()
-  }, [loadProgram])
+    void runAction(loadProgram)
+  }, [loadProgram, runAction])
 
   const currentDay = days[selectedDay]
   const currentExercises = currentDay ? exercises.get(currentDay.id) ?? [] : []
   const currentArchived = currentDay ? archivedExercises.get(currentDay.id) ?? [] : []
 
   async function refreshAfterMutation() {
-    await onChanged()
     await loadProgram()
+    await onChanged()
   }
 
   async function handleAddDay() {
@@ -112,25 +133,14 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
     setSelectedDay(days.length)
   }
 
-  async function confirmDeleteDay(dayId: string) {
-    const db = await getDb()
-    const day = days.find((d) => d.id === dayId)
-    const logs = await db.select<Array<{ cnt: number }>>(
-      `SELECT COUNT(*) as cnt FROM workout_logs WHERE day_id = ?`,
-      [dayId],
-    )
-    setPendingDeleteDay({ id: dayId, name: day?.subtitle || day?.name || 'this day', logCount: logs[0]?.cnt ?? 0 })
+  async function confirmDeleteDay(day: DayRow) {
+    await checkDayDeletion(await getDb(), day.id)
+    setPendingDeleteDay(day)
   }
 
-  async function handleDeleteDay(dayId: string) {
-    const remaining = days.filter((d) => d.id !== dayId)
-    await withTransaction(async (db) => {
-      await db.execute(`DELETE FROM days WHERE id = ?`, [dayId])
-      for (let i = 0; i < remaining.length; i++) {
-        await db.execute(`UPDATE days SET day_index = ? WHERE id = ?`, [i, remaining[i].id])
-      }
-    })
-    if (selectedDay >= remaining.length) setSelectedDay(Math.max(0, remaining.length - 1))
+  async function handleDayOrder(dayId: string, action: 'delete' | -1 | 1) {
+    const index = await changeDayOrder(programId, dayId, action)
+    setSelectedDay(index)
     await refreshAfterMutation()
   }
 
@@ -149,24 +159,12 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
   async function handleSaveExercise(data: ExerciseFormData) {
     if (!editingExercise) return
     await withTransaction(async (db) => {
+      const exerciseId = editingExercise.exercise?.id ?? uuid()
       if (editingExercise.exercise) {
-        // Update existing
-        const ex = editingExercise.exercise
         await db.execute(
           `UPDATE exercises SET name = ?, category = ?, sets = ?, reps = ?, default_weight = ?, note = ?, is_wave = ? WHERE id = ?`,
-          [data.name, data.category, data.sets, data.reps, data.defaultWeight, data.note, data.isWave ? 1 : 0, ex.id],
+          [data.name, data.category, data.sets, data.reps, data.defaultWeight, data.note, data.isWave ? 1 : 0, exerciseId],
         )
-
-        if (data.isWave && data.baseMax > 0) {
-          // Update or create wave config
-          const existing = await db.select<Array<{ id: string }>>(`SELECT id FROM wave_configs WHERE exercise_id = ?`, [ex.id])
-          if (existing.length > 0) {
-            await db.execute(`UPDATE wave_configs SET base_max = ? WHERE exercise_id = ?`, [data.baseMax, ex.id])
-          } else {
-            await db.execute(`INSERT INTO wave_configs (id, exercise_id, base_max) VALUES (?, ?, ?)`, [uuid(), ex.id, data.baseMax])
-            await insertDefaultWaveConfig(db, ex.id, data.baseMax)
-          }
-        }
       } else {
         // Read the live maximum inside the transaction: active count can collide
         // with a sparse index, and archived indices are not part of this order.
@@ -175,25 +173,16 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
           [editingExercise.dayId],
         )
         const newIndex = indices[0].next_index
-        const exerciseId = uuid()
         const exerciseKey = data.name.toLowerCase().replace(/[^a-z0-9]/g, '_')
         await db.execute(
           `INSERT INTO exercises (id, day_id, exercise_index, exercise_key, name, category, sets, reps, default_weight, note, is_wave) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           [exerciseId, editingExercise.dayId, newIndex, exerciseKey, data.name, data.category, data.sets, data.reps, data.defaultWeight, data.note, data.isWave ? 1 : 0],
         )
-
-        if (data.isWave && data.baseMax > 0) {
-          await db.execute(`INSERT INTO wave_configs (id, exercise_id, base_max) VALUES (?, ?, ?)`, [uuid(), exerciseId, data.baseMax])
-          await insertDefaultWaveConfig(db, exerciseId, data.baseMax)
-          await db.execute(
-            `INSERT INTO training_maxes (id, exercise_id, value, block_num, source) VALUES (?, ?, ?, 1, 'manual')`,
-            [uuid(), exerciseId, data.baseMax],
-          )
-        }
       }
+      if (data.isWave) await saveWaveConfig(db, exerciseId, data.baseMax, editingExercise.exercise?.current_max)
     })
     setEditingExercise(null)
-    await refreshAfterMutation()
+    await runAction(refreshAfterMutation)
   }
 
   async function confirmDeleteExercise(exerciseId: string, dayId: string) {
@@ -230,20 +219,6 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
     await refreshAfterMutation()
   }
 
-  async function handleMoveDay(direction: -1 | 1) {
-    if (!currentDay) return
-    const newIdx = selectedDay + direction
-    if (newIdx < 0 || newIdx >= days.length) return
-
-    const other = days[newIdx]
-    await withTransaction(async (db) => {
-      await db.execute(`UPDATE days SET day_index = ? WHERE id = ?`, [other.day_index, currentDay.id])
-      await db.execute(`UPDATE days SET day_index = ? WHERE id = ?`, [currentDay.day_index, other.id])
-    })
-    setSelectedDay(newIdx)
-    await refreshAfterMutation()
-  }
-
   async function handleMoveExercise(exerciseId: string, dayId: string, direction: -1 | 1) {
     const dayExercises = exercises.get(dayId) ?? []
     const idx = dayExercises.findIndex((e) => e.id === exerciseId)
@@ -260,7 +235,8 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
   }
 
   return (
-    <div className="px-4 py-4">
+    <fieldset disabled={busy} className="m-0 min-w-0 border-none px-4 py-4">
+      {error && <div role="alert" className="sticky top-0 z-10 bg-card text-danger text-[16px] p-3 mb-3">{error}</div>}
       <div className="flex justify-between items-center mb-3">
         <div>
           <div className="text-[17px] font-semibold text-accent">PROGRAM EDITOR</div>
@@ -270,7 +246,7 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
           onClick={onBrowseTemplates}
           className="text-[17px] bg-transparent text-muted border border-border rounded-md px-3 py-2 min-h-[44px] cursor-pointer hover:text-bright active:text-bright"
         >
-          Browse Templates
+          Programs &amp; Templates
         </button>
       </div>
 
@@ -286,8 +262,8 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
         {days.map((day, i) => (
           <button
             key={day.id}
-            onClick={() => setSelectedDay(i)}
-            className={`px-2.5 py-1.5 rounded-md text-[17px] border-none cursor-pointer ${
+            onClick={() => { setSelectedDay(i); setError(null) }}
+            className={`min-h-[44px] min-w-[44px] px-2.5 py-1.5 rounded-md text-[17px] border-none cursor-pointer ${
               i === selectedDay ? 'bg-accent text-bg font-bold' : 'bg-border text-muted'
             }`}
           >
@@ -295,8 +271,8 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
           </button>
         ))}
         <button
-          onClick={handleAddDay}
-          className="px-2.5 py-1.5 rounded-md text-[17px] border border-dashed border-border bg-transparent text-faint cursor-pointer hover:text-muted"
+          onClick={() => runAction(handleAddDay)}
+          className="min-h-[44px] px-2.5 py-1.5 rounded-md text-[17px] border border-dashed border-border bg-transparent text-faint cursor-pointer hover:text-muted active:text-muted"
         >
           + Day
         </button>
@@ -327,7 +303,7 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
                 placeholder="Focus area"
               />
               <div className="flex gap-1">
-                <button onClick={() => handleSaveDayEdit(currentDay.id)} className="text-[16px] bg-success text-white border-none rounded px-3 py-2 min-h-[44px] cursor-pointer">Save</button>
+                <button onClick={() => runAction(() => handleSaveDayEdit(currentDay.id))} className="text-[16px] bg-success text-white border-none rounded px-3 py-2 min-h-[44px] cursor-pointer">Save</button>
                 <button onClick={() => setEditingDay(null)} className="text-[16px] text-muted border border-border bg-transparent rounded px-3 py-2 min-h-[44px] cursor-pointer">Cancel</button>
               </div>
             </div>
@@ -344,7 +320,7 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
                 {days.length > 1 && (
                   <>
                     <button
-                      onClick={() => handleMoveDay(-1)}
+                      onClick={() => runAction(() => handleDayOrder(currentDay.id, -1))}
                       disabled={selectedDay === 0}
                       aria-label="Move day earlier"
                       className="text-[16px] text-muted bg-transparent border border-border rounded px-3 py-2 min-w-[44px] min-h-[44px] cursor-pointer disabled:opacity-20 active:text-bright"
@@ -352,7 +328,7 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
                       &#9664;
                     </button>
                     <button
-                      onClick={() => handleMoveDay(1)}
+                      onClick={() => runAction(() => handleDayOrder(currentDay.id, 1))}
                       disabled={selectedDay === days.length - 1}
                       aria-label="Move day later"
                       className="text-[16px] text-muted bg-transparent border border-border rounded px-3 py-2 min-w-[44px] min-h-[44px] cursor-pointer disabled:opacity-20 active:text-bright"
@@ -369,7 +345,7 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
                 </button>
                 {days.length > 1 && (
                   <button
-                    onClick={() => confirmDeleteDay(currentDay.id)}
+                    onClick={() => runAction(() => confirmDeleteDay(currentDay))}
                     className="text-[16px] text-faint bg-transparent border border-border rounded px-3 py-2 min-h-[44px] cursor-pointer hover:text-danger active:text-danger"
                   >
                     Delete
@@ -391,14 +367,16 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
                 {/* Reorder buttons */}
                 <div className="flex flex-col gap-0.5">
                   <button
-                    onClick={() => handleMoveExercise(ex.id, currentDay.id, -1)}
+                    onClick={() => runAction(() => handleMoveExercise(ex.id, currentDay.id, -1))}
+                    aria-label={`Move ${ex.name} earlier`}
                     disabled={idx === 0}
                     className="text-[16px] text-faint bg-transparent border-none cursor-pointer disabled:opacity-20 min-w-[44px] min-h-[44px] flex items-center justify-center leading-none"
                   >
                     &#9650;
                   </button>
                   <button
-                    onClick={() => handleMoveExercise(ex.id, currentDay.id, 1)}
+                    onClick={() => runAction(() => handleMoveExercise(ex.id, currentDay.id, 1))}
+                    aria-label={`Move ${ex.name} later`}
                     disabled={idx === currentExercises.length - 1}
                     className="text-[16px] text-faint bg-transparent border-none cursor-pointer disabled:opacity-20 min-w-[44px] min-h-[44px] flex items-center justify-center leading-none"
                   >
@@ -418,7 +396,11 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
                     </span>
                   </div>
                   <div className="text-[16px] text-faint">
-                    {ex.is_wave ? 'Wave-loaded' : `${ex.sets}x${ex.reps}${ex.default_weight ? ` @ ${ex.default_weight}lb` : ''}`}
+                    {ex.is_wave
+                      ? ex.current_max && ex.current_max > 0
+                        ? `Wave · TM: ${displayWeight(ex.current_max, unit)} ${unit}`
+                        : 'Wave · Set a training max'
+                      : `${ex.sets}×${ex.reps}${ex.default_weight ? ` @ ${displayWeight(ex.default_weight, unit)} ${unit}` : ''}`}
                   </div>
                 </div>
 
@@ -426,13 +408,15 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
                 <div className="flex gap-1 shrink-0">
                   <button
                     onClick={() => setEditingExercise({ dayId: currentDay.id, exercise: ex })}
+                    aria-label={`Edit ${ex.name}`}
                     className="text-[16px] text-muted bg-transparent border border-border rounded px-2.5 py-1.5 min-h-[44px] cursor-pointer active:text-bright"
                   >
                     Edit
                   </button>
                   <button
-                    onClick={() => confirmDeleteExercise(ex.id, currentDay.id)}
-                    className="text-[16px] text-faint bg-transparent border border-border rounded px-2.5 py-1.5 min-h-[44px] cursor-pointer hover:text-danger active:text-danger"
+                    onClick={() => runAction(() => confirmDeleteExercise(ex.id, currentDay.id))}
+                    aria-label={`Remove ${ex.name}`}
+                    className="text-[16px] text-faint bg-transparent border border-border rounded px-2.5 py-1.5 min-w-[44px] min-h-[44px] cursor-pointer hover:text-danger active:text-danger"
                   >
                     x
                   </button>
@@ -459,7 +443,7 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
                 <div key={ex.id} className="flex items-center justify-between gap-2 p-2.5 mb-1.5 bg-card/50 border border-border rounded-lg">
                   <span className="text-[17px] text-muted truncate">{ex.name}</span>
                   <button
-                    onClick={() => handleRestoreExercise(ex.id, currentDay.id)}
+                    onClick={() => runAction(() => handleRestoreExercise(ex.id, currentDay.id))}
                     className="text-[16px] text-accent bg-transparent border border-border rounded px-3 py-1.5 min-h-[44px] cursor-pointer shrink-0 hover:border-accent active:border-accent"
                   >
                     Restore
@@ -476,11 +460,14 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
       {pendingDeleteDay && (
         <ConfirmModal
           title="Delete Day?"
-          message={`Delete "${pendingDeleteDay.name}" and all its exercises?`}
-          detail={pendingDeleteDay.logCount > 0 ? `This will also delete ${pendingDeleteDay.logCount} workout log(s) and all associated set data.` : undefined}
+          message={`Delete "${pendingDeleteDay.subtitle || pendingDeleteDay.name}" and all its exercises?`}
+          detail="Empty workout previews for this day will also be removed. This cannot be undone."
           confirmLabel="Delete Day"
           danger
-          onConfirm={() => { handleDeleteDay(pendingDeleteDay.id); setPendingDeleteDay(null) }}
+          onConfirm={() => {
+            setPendingDeleteDay(null)
+            void runAction(() => handleDayOrder(pendingDeleteDay.id, 'delete'))
+          }}
           onCancel={() => setPendingDeleteDay(null)}
         />
       )}
@@ -499,7 +486,10 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
           }
           confirmLabel="Remove"
           danger
-          onConfirm={() => { handleArchiveExercise(pendingDeleteExercise.id, pendingDeleteExercise.dayId); setPendingDeleteExercise(null) }}
+          onConfirm={() => {
+            setPendingDeleteExercise(null)
+            void runAction(() => handleArchiveExercise(pendingDeleteExercise.id, pendingDeleteExercise.dayId))
+          }}
           onCancel={() => setPendingDeleteExercise(null)}
         />
       )}
@@ -519,7 +509,7 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
                   defaultWeight: editingExercise.exercise.default_weight,
                   note: editingExercise.exercise.note,
                   isWave: !!editingExercise.exercise.is_wave,
-                  baseMax: 0,
+                  baseMax: editingExercise.exercise.current_max ?? 0,
                 }
               : undefined
           }
@@ -528,6 +518,6 @@ export function ProgramBuilder({ programId, onBrowseTemplates, onCreateNew, onCh
         />
       )}
       </AnimatePresence>
-    </div>
+    </fieldset>
   )
 }

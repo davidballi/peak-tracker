@@ -1,5 +1,6 @@
 import { LineChart, Line, XAxis, YAxis, Tooltip, ResponsiveContainer, CartesianGrid, Legend } from 'recharts'
 import { mergeLiftSeries } from '../../lib/history-stats'
+import { useWeightUnit } from '../../lib/units'
 import type { AllLiftsData } from '../../hooks/useHistory'
 
 interface AllLiftsOverlayProps {
@@ -7,6 +8,7 @@ interface AllLiftsOverlayProps {
 }
 
 export function AllLiftsOverlay({ data }: AllLiftsOverlayProps) {
+  const unit = useWeightUnit()
   if (data.length === 0 || data.every((d) => d.data.length === 0)) {
     return (
       <div className="text-center py-6 text-faint text-xs">
@@ -15,11 +17,11 @@ export function AllLiftsOverlay({ data }: AllLiftsOverlayProps) {
     )
   }
 
-  const chartData = mergeLiftSeries(data)
+  const chartData = mergeLiftSeries(data, unit)
 
   return (
     <div className="mb-4">
-      <div className="text-[16px] text-dim font-semibold tracking-wider mb-2">ALL LIFTS OVERLAY</div>
+      <div className="text-[16px] text-dim font-semibold tracking-wider mb-2">ALL LIFTS OVERLAY ({unit})</div>
       <ResponsiveContainer width="100%" height={200}>
         <LineChart data={chartData} margin={{ top: 5, right: 5, bottom: 5, left: 0 }}>
           <CartesianGrid strokeDasharray="3 3" stroke="#21262d" />
@@ -28,6 +30,7 @@ export function AllLiftsOverlay({ data }: AllLiftsOverlayProps) {
           <Tooltip
             contentStyle={{ background: '#161b22', border: '1px solid #21262d', borderRadius: 6, fontSize: 11 }}
             labelStyle={{ color: '#8b949e' }}
+            formatter={(value: number) => `${value} ${unit}`}
           />
           <Legend
             wrapperStyle={{ fontSize: 10 }}

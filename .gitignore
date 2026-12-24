@@ -26,3 +26,4 @@ coverage/
 
 # Database
 *.db
+/public/workout-history.json

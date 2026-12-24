@@ -1,4 +1,4 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import {
   addRollingAverage,
   e1rmChangeFromPreviousBlock,
@@ -106,6 +106,19 @@ describe('body weight units', () => {
     expect(result.chartData.map((p) => p.rollingAvg)).toEqual([100, 100])
     expect(bodyWeightSummary(entries, 'lb').stats?.current).toBe(220.5)
   })
+  it('uses the local 30-day boundary even late at night across daylight saving', () => {
+    vi.stubEnv('TZ', 'America/Los_Angeles')
+    try {
+      const result = bodyWeightSummary([
+        { weight: 150, unit: 'lb', loggedAt: '2026-03-20' },
+        { weight: 145, unit: 'lb', loggedAt: '2026-02-19' },
+        { weight: 140, unit: 'lb', loggedAt: '2026-02-18' },
+      ], 'lb', new Date('2026-03-21T05:00:00Z'))
+      expect(result.stats?.change30d).toBe(10)
+    } finally {
+      vi.unstubAllEnvs()
+    }
+  })
   it('handles no measurements', () => {
     expect(bodyWeightSummary([], 'kg')).toEqual({ chartData: [], stats: null })
   })
@@ -134,16 +147,24 @@ describe('mergeLiftSeries', () => {
   })
 
   it('returns empty for no data', () => {
-    expect(mergeLiftSeries([])).toEqual([])
+    expect(mergeLiftSeries([], 'lb')).toEqual([])
   })
 
   it('merges points from multiple lifts by label', () => {
     const merged = mergeLiftSeries([
       lift('bench', [point(1, 0, 100, '2026-01-01')]),
       lift('squat', [point(1, 0, 200, '2026-01-01')]),
-    ])
+    ], 'lb')
     expect(merged.length).toBe(1)
     expect(merged[0]).toMatchObject({ label: 'B1 W1', bench: 100, squat: 200 })
+  })
+
+  it('converts every overlaid lift to the selected display unit', () => {
+    const merged = mergeLiftSeries([
+      lift('bench', [point(1, 0, 100)]),
+      lift('squat', [point(1, 0, 200)]),
+    ], 'kg')
+    expect(merged[0]).toMatchObject({ bench: 45.36, squat: 90.72 })
   })
 
   it('sorts chronologically by startedAt, not by label text', () => {
@@ -153,7 +174,7 @@ describe('mergeLiftSeries', () => {
         point(1, 0, 160, '2026-06-01 10:00:00'),
         point(18, 0, 150, '2024-03-01 10:00:00'),
       ]),
-    ])
+    ], 'lb')
     expect(merged.map((m) => m.label)).toEqual(['B18 W1', 'B1 W1'])
   })
 
@@ -161,7 +182,7 @@ describe('mergeLiftSeries', () => {
     const merged = mergeLiftSeries([
       lift('bench', [point(1, 0, 100, '2026-02-01')]),
       lift('squat', [point(1, 0, 200, '2026-01-01'), point(1, 1, 210, '2026-01-08')]),
-    ])
+    ], 'lb')
     expect(merged.map((m) => m.label)).toEqual(['B1 W1', 'B1 W2'])
   })
 })

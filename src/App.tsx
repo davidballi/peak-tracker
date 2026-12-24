@@ -10,7 +10,10 @@ import { useTrainingMaxes } from './hooks/useTrainingMaxes'
 import { BottomNav } from './components/layout/BottomNav'
 import { WorkoutView } from './components/workout/WorkoutView'
 import { SettingsPage } from './components/settings/SettingsPage'
-import { useSettings } from './hooks/useSettings'
+import { loadSettings, useSettings } from './hooks/useSettings'
+import { useSettingsStore } from './store/settingsStore'
+import { flushWorkoutWrites, resetWorkoutSessionCache } from './hooks/useWorkoutLog'
+import { resetAllData } from './lib/reset'
 import { HistoryView } from './components/history/HistoryView'
 import { ProgramBuilder } from './components/programs/ProgramBuilder'
 import { ProgramBrowser } from './components/programs/ProgramBrowser'
@@ -42,6 +45,7 @@ export default function App() {
       try {
         await getDb()
         await seedIfNeeded()
+        await loadSettings()
         setDbReady(true)
 
         const db = await getDb()
@@ -50,12 +54,10 @@ export default function App() {
         )
         if (programs.length > 0) {
           setActiveProgramId(programs[0].id)
-        } else {
-          const tpls = await db.select<TemplateRow[]>(
-            `SELECT id, name, author, description, days_per_week FROM program_templates`,
-          )
-          setTemplates(tpls)
         }
+        setTemplates(await db.select<TemplateRow[]>(
+          `SELECT id, name, author, description, days_per_week FROM program_templates`,
+        ))
       } catch (err) {
         console.error('Failed to initialize database:', err)
         setError(`Failed to initialize the app: ${err instanceof Error ? err.message : String(err)}`)
@@ -88,7 +90,7 @@ export default function App() {
 
   if (!activeProgramId) {
     if (showBuilder) {
-      return <WorkoutBuilder onComplete={(id) => setActiveProgramId(id)} onCancel={() => setShowBuilder(false)} />
+      return <WorkoutBuilder onComplete={(id) => { setShowBuilder(false); setActiveProgramId(id) }} onCancel={() => setShowBuilder(false)} />
     }
     return <LandingPage templates={templates} onBuildNew={() => setShowBuilder(true)} />
   }
@@ -104,14 +106,16 @@ interface LandingPageProps {
 function LandingPage({ templates, onBuildNew }: LandingPageProps) {
   const setActiveProgramId = useAppStore((s) => s.setActiveProgramId)
   const [forking, setForking] = useState(false)
+  const [forkError, setForkError] = useState<string | null>(null)
 
   async function handleFork(templateId: string) {
     setForking(true)
+    setForkError(null)
     try {
       const programId = await forkTemplate(templateId)
       setActiveProgramId(programId)
     } catch (err) {
-      console.error('Failed to fork template:', err)
+      setForkError(`Could not create program: ${err instanceof Error ? err.message : String(err)}`)
     } finally {
       setForking(false)
     }
@@ -153,6 +157,7 @@ function LandingPage({ templates, onBuildNew }: LandingPageProps) {
         </div>
 
         {/* Template cards */}
+        {forkError && <p role="alert" className="mb-3 text-danger">{forkError}</p>}
         <div className="space-y-3">
           {templates.map((t) => (
             <button
@@ -192,7 +197,7 @@ function MainApp({ programId }: { programId: string }) {
   const { currentView } = useAppStore()
   const setActiveProgramId = useAppStore((s) => s.setActiveProgramId)
   const bumpDataVersion = useAppStore((s) => s.bumpDataVersion)
-  const { program, loading, reload, setCurrentDay, setCurrentWeek, archiveExercise, setDefaultWeight } = useProgram(programId)
+  const { program, loading, error, reload, setCurrentDay, setCurrentWeek, archiveExercise, setDefaultWeight } = useProgram(programId)
   const [showSettings, setShowSettings] = useState(false)
   const { settings } = useSettings()
 
@@ -249,6 +254,25 @@ function MainApp({ programId }: { programId: string }) {
     await reloadMaxes()
     bumpDataVersion()
   }, [program, programId, reload, reloadMaxes, bumpDataVersion])
+
+  async function handleReset() {
+    // Settings replaces the workout rather than covering a live session.
+    await flushWorkoutWrites()
+    await resetWorkoutSessionCache()
+    await resetAllData()
+    useSettingsStore.getState().setRaw({})
+    document.documentElement.classList.remove('oled')
+    useAppStore.setState({ currentView: 'workout', activeProgramId: null })
+  }
+
+  if (!program && error) {
+    return (
+      <div role="alert" className="px-4 pt-[calc(24px+env(safe-area-inset-top))] text-danger">
+        {error}
+        <button className="block min-h-[44px] text-accent active:text-bright" onClick={() => void reload().catch(() => {})}>Retry</button>
+      </div>
+    )
+  }
 
   if (loading || !program) {
     return (
@@ -333,13 +357,13 @@ function MainApp({ programId }: { programId: string }) {
     <div className="h-screen flex flex-col bg-bg text-text text-[19px] pt-[env(safe-area-inset-top)]">
       <div className="flex-1 overflow-y-auto pb-[calc(64px+env(safe-area-inset-bottom))]">
         <div className="max-w-[500px] mx-auto pb-8">
-          {renderContent()}
+          {!showSettings && renderContent()}
         </div>
       </div>
-      <BottomNav />
+      {!showSettings && <BottomNav />}
       <AnimatePresence>
         {showSettings && (
-          <SettingsPage onClose={() => setShowSettings(false)} programId={programId} />
+          <SettingsPage onClose={() => setShowSettings(false)} programId={programId} onReset={handleReset} />
         )}
       </AnimatePresence>
     </div>

@@ -6,7 +6,7 @@ interface ConfirmStepProps {
   onNameChange: (name: string) => void
   onConfirm: () => void
   saving: boolean
-  error?: boolean
+  error: string | null
 }
 
 export function ConfirmStep({ program, programName, onNameChange, onConfirm, saving, error }: ConfirmStepProps) {
@@ -67,8 +67,8 @@ export function ConfirmStep({ program, programName, onNameChange, onConfirm, sav
       </button>
 
       {error && (
-        <div className="text-[15px] text-danger text-center">
-          Something went wrong. Please try again.
+        <div role="alert" className="text-[16px] text-danger text-center">
+          {error}
         </div>
       )}
     </div>

@@ -76,8 +76,8 @@ describe('workout log React lifecycle', () => {
     gate.resolve()
     await flushWorkoutWrites()
     const writes = db.execute.mock.calls.filter(([sql]) => sql.includes('INTO set_logs')).map(([, params]) => params)
-    expect(writes.filter((params) => params[1] === 'a').map((params) => params.slice(4))).toEqual([[100, null, 0], [100, 5, 0], [100, 5, 1]])
-    expect(writes.filter((params) => params[1] === 'b').map((params) => params.slice(4))).toEqual([[200, null, 0]])
+    expect(writes.filter((params) => params[1] === 'a').map((params) => params.slice(4, 7))).toEqual([[100, null, 0], [100, 5, 0], [100, 5, 1]])
+    expect(writes.filter((params) => params[1] === 'b').map((params) => params.slice(4, 7))).toEqual([[200, null, 0]])
   })
 
   it('cannot publish an old day load or failure over the active day', async () => {

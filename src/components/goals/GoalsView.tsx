@@ -33,7 +33,7 @@ export function GoalsView({ programId }: GoalsViewProps) {
         <div className="text-[17px] font-semibold text-accent">STRENGTH GOALS</div>
         <button
           onClick={() => { setEditingGoal(null); setShowEditor(true) }}
-          className="text-[17px] bg-success text-white border-none rounded-md px-3 py-1.5 cursor-pointer"
+          className="min-h-[44px] text-[17px] bg-success text-white border-none rounded-md px-3 py-1.5 cursor-pointer active:opacity-80"
         >
           + New Goal
         </button>

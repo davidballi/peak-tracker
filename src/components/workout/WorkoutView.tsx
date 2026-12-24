@@ -41,8 +41,13 @@ interface WorkoutViewProps {
 
 export function WorkoutView(props: WorkoutViewProps) {
   const day = props.days[props.currentDay]
-  if (!day) return <div className="px-4 py-6 text-muted">No workout days. Add a day in Programs to start training.</div>
-  return <WorkoutViewContent {...props} day={day} />
+  if (!day) return (
+    <div className="px-4 py-6 text-muted">
+      <p>No workout days. Add a day in Programs to start training.</p>
+      <button className="min-h-[44px] text-accent active:text-bright" onClick={props.onOpenSettings}>Settings</button>
+    </div>
+  )
+  return <WorkoutViewContent key={`${day.id}:${props.blockNum}:${props.currentWeek}:${props.cycle}`} {...props} day={day} />
 }
 
 function WorkoutViewContent({
@@ -71,6 +76,8 @@ function WorkoutViewContent({
 
   const {
     workoutLogId,
+    athleticWarmups,
+    confirmWarmups,
     setLogs,
     getSetLog,
     upsertSetLog,
@@ -121,6 +128,9 @@ function WorkoutViewContent({
   const {
     exerciseNotes,
     workoutNote,
+    loading: notesLoading,
+    error: notesError,
+    reload: reloadNotes,
     saveExerciseNote,
     saveWorkoutNote,
     getPreviousNotes,
@@ -152,6 +162,9 @@ function WorkoutViewContent({
   }, [day.id])
 
   const athletic = sourceTemplateId === ATHLETIC_ID
+  const unresolvedLayout = athletic && athleticWarmups === null
+  const useAthleticWarmups = athletic && !unresolvedLayout && athleticWarmups !== 3
+  const notesDisabled = !workoutLogId || notesLoading || !!notesError
   const [choices, setChoices] = useState<Record<string, Record<string, string>>>({})
   const session = workoutLogId ?? ''
   const choiceKey = `forge:choices:${session}`
@@ -179,9 +192,9 @@ function WorkoutViewContent({
     () =>
       slots.filter(slot => !slot.skipped).map(({ exercise: ex }) => ({
         id: ex.id,
-        totalSets: getExerciseTotalSets(ex, currentWeek, getEffectiveMax(ex.id), athletic),
+        totalSets: getExerciseTotalSets(ex, currentWeek, getEffectiveMax(ex.id), useAthleticWarmups),
       })),
-    [slots, currentWeek, getEffectiveMax, athletic],
+    [slots, currentWeek, getEffectiveMax, useAthleticWarmups],
   )
   const percentage = getCompletionPercentage(exerciseSetsInfo)
 
@@ -203,19 +216,28 @@ function WorkoutViewContent({
   // default, so next week/block prefills with what was actually lifted
   const handleToggleComplete = useCallback(
     (exerciseId: string, setIndex: number, prefillWeight?: number, prefillReps?: number) => {
+      if (actionRef.current) return
       const exercise = day.exercises.find((e) => e.id === exerciseId)
       const log = getSetLog(exerciseId, setIndex)
-      toggleComplete(exerciseId, setIndex, prefillWeight, prefillReps)
-      if (exercise) {
-        const newDefault = adoptedDefaultWeight(exercise, log, prefillWeight)
-        if (newDefault !== null) {
-          void onSetDefaultWeight(exerciseId, newDefault).catch((cause: unknown) => {
-            setActionError(cause instanceof Error ? cause.message : String(cause))
-          })
-        }
+      const updated = toggleComplete(exerciseId, setIndex, prefillWeight, prefillReps)
+      const newDefault = exercise && adoptedDefaultWeight(exercise, log, prefillWeight)
+      const saveDefault = newDefault == null ? undefined : onSetDefaultWeight(exerciseId, newDefault)
+      // Only an explicit completion can advance. Reopening a completed day,
+      // switching alternatives, or loading history must not move the week.
+      if (settings.autoAdvanceWeek && !log?.isCompleted && currentWeek < 3 && currentDay === days.length - 1
+        && getCompletionPercentage(exerciseSetsInfo, updated) === 100) {
+        void performAction(async () => {
+          await Promise.all([flush(), saveDefault])
+          if (mounted.current) await onAdvanceWeek()
+        }, false)
+      } else {
+        void saveDefault?.catch((cause: unknown) => {
+          setActionError(cause instanceof Error ? cause.message : String(cause))
+        })
       }
     },
-    [day.exercises, getSetLog, toggleComplete, onSetDefaultWeight],
+    [day.exercises, getSetLog, toggleComplete, onSetDefaultWeight, settings.autoAdvanceWeek,
+      currentWeek, currentDay, days.length, exerciseSetsInfo, getCompletionPercentage, performAction, flush, onAdvanceWeek],
   )
 
   const loadPreviousNotesForModal = useCallback(async () => {
@@ -234,6 +256,8 @@ function WorkoutViewContent({
         key={`${session}:${ex.id}`}
         exercise={ex}
         athletic={athletic}
+        useAthleticWarmups={useAthleticWarmups}
+        notesDisabled={notesDisabled}
         round={round}
         plus={athletic && blockNum > 1 && currentWeek < 3}
         weekIndex={currentWeek}
@@ -268,6 +292,7 @@ function WorkoutViewContent({
             </span>
             <button
               disabled={busy}
+              aria-label="Settings"
               onClick={() => void runAction(onOpenSettings)}
               className="min-w-[44px] min-h-[44px] flex items-center justify-center border rounded-md px-2 py-1 text-[17px] bg-transparent border-border-elevated text-muted hover:border-accent active:border-accent"
             >
@@ -302,7 +327,26 @@ function WorkoutViewContent({
         </div>
       )}
 
-      <fieldset disabled={blocked || busy} className="m-0 min-w-0 border-0 p-0">
+      {notesError && (
+        <div role="alert" className="px-4 text-danger">
+          {notesError}
+          <button className="ml-2 min-h-[44px] text-accent active:text-bright" onClick={() => void reloadNotes()}>Retry notes</button>
+        </div>
+      )}
+      {unresolvedLayout && !loading && (
+        <div className="mx-3 mt-3 rounded-lg bg-card p-3 text-base">
+          <p>This older session could use either layout. The preview shows three warmups. Choose the number you used to edit it. Saved weights and reps stay in order.</p>
+          <div className="mt-2 flex gap-2">
+            {([3, 2] as const).map(count => (
+              <button key={count} className="min-h-[44px] flex-1 rounded border border-accent text-accent active:text-bright"
+                disabled={blocked || busy} onClick={() => void runAction(() => confirmWarmups(count))}>
+                {count} warmups
+              </button>
+            ))}
+          </div>
+        </div>
+      )}
+      <fieldset disabled={blocked || busy || unresolvedLayout} className="m-0 min-w-0 border-0 p-0">
       {athletic && workoutLogId && <WorkoutTimer key={workoutLogId} id={workoutLogId} />}
 
       {/* Day header */}
@@ -315,6 +359,7 @@ function WorkoutViewContent({
             </div>
           </div>
           <button
+            disabled={notesDisabled}
             onClick={() => setNoteModal({ type: 'workout' })}
             className={`border rounded-lg px-2.5 py-1.5 cursor-pointer flex items-center gap-1 shrink-0 ${
               workoutNote
@@ -419,13 +464,9 @@ function WorkoutViewContent({
               ? workoutNote
               : (noteModal.exerciseId ? exerciseNotes[noteModal.exerciseId] ?? '' : '')
           }
-          onSave={(note) => {
-            if (noteModal.type === 'workout') {
-              saveWorkoutNote(note)
-            } else if (noteModal.exerciseId) {
-              saveExerciseNote(noteModal.exerciseId, note)
-            }
-          }}
+          onSave={(note) => noteModal.type === 'workout'
+            ? saveWorkoutNote(note)
+            : saveExerciseNote(noteModal.exerciseId!, note)}
           onClose={() => setNoteModal(null)}
           loadPreviousNotes={loadPreviousNotesForModal}
         />
@@ -443,7 +484,10 @@ function WorkoutViewContent({
           }
           confirmLabel="Remove"
           danger
-          onConfirm={() => { onArchiveExercise(pendingArchive.id, pendingArchive.dayId); setPendingArchive(null) }}
+          onConfirm={() => {
+            setPendingArchive(null)
+            void runAction(() => onArchiveExercise(pendingArchive.id, pendingArchive.dayId))
+          }}
           onCancel={() => setPendingArchive(null)}
         />
       )}

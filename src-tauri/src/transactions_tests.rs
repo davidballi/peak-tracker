@@ -13,6 +13,12 @@ impl Drop for TestFile {
 }
 
 async fn fixture() -> (SqlitePool, Transactions, TestFile) {
+    fixture_with_journal(sqlx::sqlite::SqliteJournalMode::Wal).await
+}
+
+async fn fixture_with_journal(
+    journal: sqlx::sqlite::SqliteJournalMode,
+) -> (SqlitePool, Transactions, TestFile) {
     let path = std::env::temp_dir().join(format!("forge-tx-{}.db", Uuid::new_v4()));
     let pool = SqlitePoolOptions::new()
         .max_connections(4)
@@ -21,7 +27,7 @@ async fn fixture() -> (SqlitePool, Transactions, TestFile) {
                 .filename(&path)
                 .create_if_missing(true)
                 .foreign_keys(true)
-                .journal_mode(sqlx::sqlite::SqliteJournalMode::Wal),
+                .journal_mode(journal),
         )
         .await
         .unwrap();
@@ -92,6 +98,41 @@ async fn partial_failure_rolls_back_and_releases_exclusion() {
         json!([{ "n": 0 }])
     );
     state.finish(&next, false).await.unwrap();
+}
+
+#[tokio::test]
+async fn submitted_commit_waits_for_sqlite_even_after_expiry() {
+    // A shared read lock allows BEGIN IMMEDIATE and writes, but in rollback
+    // journal mode COMMIT cannot finish until that reader releases its lock.
+    let (pool, state, _file) = fixture_with_journal(sqlx::sqlite::SqliteJournalMode::Delete).await;
+    let mut reader = pool.begin().await.unwrap();
+    sqlx::query("SELECT id FROM parent")
+        .fetch_all(&mut *reader)
+        .await
+        .unwrap();
+    let token = state.begin(&pool, LIFETIME).await.unwrap();
+    state
+        .run(&token, "INSERT INTO parent VALUES (1)", vec![], false)
+        .await
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_millis(50);
+    state.active.lock().await.as_mut().unwrap().deadline = deadline;
+    let (committed, ()) = tokio::join!(
+        biased;
+        state.finish(&token, true),
+        async {
+            tokio::time::sleep_until(deadline + Duration::from_millis(25)).await;
+            reader.rollback().await.unwrap();
+        }
+    );
+    committed.unwrap();
+    assert_eq!(
+        sqlx::query_scalar::<_, i64>("SELECT id FROM parent")
+            .fetch_one(&pool)
+            .await
+            .unwrap(),
+        1
+    );
 }
 
 #[tokio::test]

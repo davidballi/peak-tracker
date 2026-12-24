@@ -14,6 +14,7 @@ export type SettingsKey =
   | 'available_plates'
   | 'tm_rule_default'
   | 'tm_increment_default'
+  | 'tm_percent_default'
   | 'rest_timer_seconds'
 
 export const SETTINGS_DEFAULTS: Record<SettingsKey, string> = {
@@ -26,6 +27,7 @@ export const SETTINGS_DEFAULTS: Record<SettingsKey, string> = {
   available_plates: '[45,35,25,10,5,2.5]',
   tm_rule_default: 'e1rm',
   tm_increment_default: '5',
+  tm_percent_default: '2.5',
   rest_timer_seconds: '90',
 }
 
@@ -39,7 +41,22 @@ export interface ParsedSettings {
   availablePlates: number[]
   tmRuleDefault: TmRule
   tmIncrementDefault: number
+  tmPercentDefault: number
   restTimerSeconds: number
+}
+
+export function parseProgression(raw: Record<string, string>) {
+  function amount(key: 'tm_increment_default' | 'tm_percent_default') {
+    const value = Number(raw[key])
+    return Number.isFinite(value) && value > 0 ? value : Number(SETTINGS_DEFAULTS[key])
+  }
+  const rule = raw.tm_rule_default
+  const tmRuleDefault: TmRule = rule === 'fixed' || rule === 'percent' ? rule : 'e1rm'
+  return {
+    tmRuleDefault,
+    tmIncrementDefault: amount('tm_increment_default'),
+    tmPercentDefault: amount('tm_percent_default'),
+  }
 }
 
 export function parseSettings(raw: Record<string, string>): ParsedSettings {
@@ -61,8 +78,7 @@ export function parseSettings(raw: Record<string, string>): ParsedSettings {
     autoAdvanceWeek: get('auto_advance_week') === 'true',
     barWeight: parseFloat(get('bar_weight')) || 45,
     availablePlates: plates,
-    tmRuleDefault: get('tm_rule_default') as TmRule,
-    tmIncrementDefault: parseFloat(get('tm_increment_default')) || 5,
+    ...parseProgression(raw),
     restTimerSeconds: parseInt(get('rest_timer_seconds'), 10) || 90,
   }
 }

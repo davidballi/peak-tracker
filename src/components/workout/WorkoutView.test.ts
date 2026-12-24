@@ -3,6 +3,7 @@ import { act, createElement as h, type ComponentProps } from 'react'
 import { createRoot, type Root } from 'react-dom/client'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { WorkoutView } from './WorkoutView'
+import { useSettingsStore } from '../../store/settingsStore'
 import { resetWorkoutSessionCache } from '../../hooks/useWorkoutLog'
 import type { ExerciseWithWave } from '../../types/program'
 
@@ -12,7 +13,8 @@ vi.mock('../../lib/db', () => ({
   withTransaction: (fn: (connection: typeof db) => Promise<unknown>) => fn(db),
   withWriteLock: (fn: () => Promise<unknown>) => fn(),
 }))
-vi.mock('../../hooks/useSettings', () => ({ useSettings: () => ({ settings: { barWeight: 45, availablePlates: [45, 25, 10, 5, 2.5], restTimerSeconds: 90 } }) }))
+const preferences = vi.hoisted(() => ({ autoAdvanceWeek: false, barWeight: 45, availablePlates: [45, 25, 10, 5, 2.5], restTimerSeconds: 90 }))
+vi.mock('../../hooks/useSettings', () => ({ useSettings: () => ({ settings: preferences }) }))
 vi.mock('../../hooks/useNotes', () => ({ useNotes: () => ({ exerciseNotes: {}, workoutNote: '' }) }))
 vi.mock('./RestTimer', () => ({ RestTimer: () => null }))
 
@@ -58,11 +60,133 @@ beforeEach(() => {
 afterEach(async () => {
   vi.unstubAllGlobals()
   await act(async () => root.unmount())
+  useSettingsStore.getState().setRaw({})
+  preferences.autoAdvanceWeek = false
   await resetWorkoutSessionCache()
   container.remove()
 })
 
 describe('workout display and progression in React', () => {
+  it('keeps the saved third warmup and edits the original work row on older Athletic workouts', async () => {
+    props.sourceTemplateId = '531-athletic-v1'
+    props.days[0].exercises = [{
+      ...exercise,
+      warmups: [0.4, 0.5, 0.6].map((percentage, setIndex) => ({
+        id: String(setIndex), waveConfigId: 'config', setIndex, reps: setIndex === 2 ? 3 : 5, percentage,
+      })),
+    }]
+    db.select.mockImplementation(async (sql: string) => sql.includes('FROM workout_logs')
+      ? [{ id: 'workout', athletic_warmups: 3 }]
+      : [{ id: 'top', exercise_id: 'lift', set_index: 3, reps: 5, weight: 123, is_completed: 1 }])
+    await render()
+    expect(container.textContent).toContain('25% complete')
+    expect(Array.from(container.querySelectorAll<HTMLInputElement>('[aria-label="Weight in pounds"]'), el => el.value))
+      .toEqual(['80', '100', '120', '123'])
+    const checks = Array.from(container.querySelectorAll('button')).filter(btn => btn.textContent === '✓')
+    await act(async () => checks[3].click())
+    expect(db.execute.mock.calls.at(-1)?.[1]).toEqual(['top', 'workout', 'lift', 3, 123, 5, 0, expect.any(Number)])
+  })
+
+  it('requires a layout decision on partial sessions without moving the saved set', async () => {
+    props.sourceTemplateId = '531-athletic-v1'
+    props.days[0].exercises = [{
+      ...exercise,
+      warmups: [0.4, 0.5, 0.6].map((percentage, setIndex) => ({
+        id: String(setIndex), waveConfigId: 'config', setIndex, reps: 5, percentage,
+      })),
+    }]
+    let layout: number | null = null
+    db.select.mockImplementation(async (sql: string) => sql.includes('FROM workout_logs')
+      ? [{ id: 'workout', athletic_warmups: layout }]
+      : [{ id: 'partial', exercise_id: 'lift', set_index: 2, reps: 5, weight: 123, is_completed: 1 }])
+    db.execute.mockImplementation(async (sql: string, values: number[]) => {
+      if (sql.includes('UPDATE workout_logs')) layout = values[0]
+    })
+    await render()
+    expect(container.querySelector('fieldset')?.disabled).toBe(true)
+    await act(async () => button('2 warmups').click())
+    expect(container.querySelector('fieldset')?.disabled).toBe(false)
+    expect(container.textContent).toContain('33% complete')
+    const checks = Array.from(container.querySelectorAll('button')).filter(btn => btn.textContent === '✓')
+    await act(async () => checks[2].click())
+    expect(db.execute.mock.calls.at(-1)?.[1]).toEqual(['partial', 'workout', 'lift', 2, 123, 5, 0, expect.any(Number)])
+  })
+
+  it('keeps decimal input and saves canonical pounds without converting prefills twice', async () => {
+    useSettingsStore.getState().setRaw({ unit_system: 'kg' })
+    await render()
+    expect(container.textContent).toContain('TM: 90.72 kg')
+    const input = container.querySelector<HTMLInputElement>('[aria-label="Weight in kilograms"]')!
+    expect(input.value).toBe('45.36')
+    for (const text of ['22', '22.', '22.5']) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+      expect(input.value).toBe(text)
+    }
+    await act(async () => button('✓').click())
+    expect(db.execute.mock.calls.at(-1)?.[1][4]).toBeCloseTo(49.604, 2)
+    expect(container.textContent).toContain('No exact plate combination')
+  })
+
+  it('preserves the exact load if the displayed kg value is retyped', async () => {
+    useSettingsStore.getState().setRaw({ unit_system: 'kg' })
+    await render()
+    const input = container.querySelector<HTMLInputElement>('[aria-label="Weight in kilograms"]')!
+    input.focus()
+    for (const text of ['45', '45.36']) {
+      await act(async () => {
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value')!.set!.call(input, text)
+        input.dispatchEvent(new Event('input', { bubbles: true }))
+      })
+    }
+    await act(async () => button('✓').click())
+    expect(db.execute.mock.calls.at(-1)?.[1][4]).toBe(100)
+  })
+
+  it('advances once when two final checks arrive in one render', async () => {
+    preferences.autoAdvanceWeek = true
+    props.days[0].exercises = [{ ...exercise, isWave: false, sets: 2 }]
+    await render()
+    const checks = Array.from(container.querySelectorAll('button')).filter(btn => btn.textContent === '✓')
+    await act(async () => { checks[0].click(); checks[1].click(); checks[1].click() })
+    expect(props.onAdvanceWeek).toHaveBeenCalledOnce()
+    expect(db.execute.mock.calls.at(-1)?.[1][6]).toBe(1)
+  })
+
+  it('auto-advances only on the last completed set after it is persisted', async () => {
+    preferences.autoAdvanceWeek = true
+    props.days[0].exercises = [{ ...exercise, isWave: false, sets: 2 }]
+    await render()
+    const checks = Array.from(container.querySelectorAll('button')).filter(btn => btn.textContent === '✓')
+    await act(async () => checks[0].click())
+    expect(props.onAdvanceWeek).not.toHaveBeenCalled()
+    const write = deferred()
+    db.execute.mockImplementationOnce(() => write.promise)
+    await act(async () => checks[1].click())
+    expect(props.onAdvanceWeek).not.toHaveBeenCalled()
+    await act(async () => write.resolve())
+    expect(props.onAdvanceWeek).toHaveBeenCalledOnce()
+    await render()
+    expect(props.onAdvanceWeek).toHaveBeenCalledOnce()
+  })
+
+  it('never auto-advances a block or skips a remaining day', async () => {
+    preferences.autoAdvanceWeek = true
+    props.days.push({ ...props.days[0], id: 'day-2', dayIndex: 1 })
+    await render()
+    await act(async () => button('✓').click())
+    expect(props.onAdvanceWeek).not.toHaveBeenCalled()
+    props.currentDay = 1
+    props.currentWeek = 3
+    props.days[1].exercises = [{ ...exercise, isWave: false }]
+    await render()
+    await act(async () => button('✓').click())
+    expect(props.onAdvanceBlock).not.toHaveBeenCalled()
+    expect(props.onAdvanceWeek).not.toHaveBeenCalled()
+  })
+
   it('shows the selected alternative only and reopens the logged variant after remount', async () => {
     props.sourceTemplateId = '531-athletic-v1'
     props.days[0].exercises = ['leg_curl', 'rdl'].map((key, i) => ({
@@ -155,7 +279,7 @@ describe('workout display and progression in React', () => {
     })
     expect(input.value).toBe('')
     await act(async () => button('✓').click())
-    expect(db.execute.mock.calls.at(-1)?.[1].slice(4)).toEqual([0, 5, 1])
+    expect(db.execute.mock.calls.at(-1)?.[1].slice(4)).toEqual([0, 5, 1, expect.any(Number)])
   })
 
   it('hides defaults and blocks progression until parent maxima are ready, then updates from the parent', async () => {

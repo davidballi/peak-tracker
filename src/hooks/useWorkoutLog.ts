@@ -45,8 +45,8 @@ export function useWorkoutLog(programId: string, dayId: string, blockNum: number
           `INSERT OR IGNORE INTO workout_logs (id, program_id, day_id, block_num, week_index, cycle) VALUES (?, ?, ?, ?, ?, ?)`,
           [uuid(), ...identity],
         )
-        const rows = await db.select<Array<{ id: string }>>(
-          `SELECT id FROM workout_logs WHERE program_id = ? AND day_id = ? AND block_num = ? AND week_index = ? AND cycle = ?`, identity,
+        const rows = await db.select<Array<{ id: string; athletic_warmups: 2 | 3 | null }>>(
+          `SELECT id, athletic_warmups FROM workout_logs WHERE program_id = ? AND day_id = ? AND block_num = ? AND week_index = ? AND cycle = ?`, identity,
         )
         if (!rows[0]) throw new Error('Unable to load workout')
         const id = rows[0].id
@@ -60,16 +60,17 @@ export function useWorkoutLog(programId: string, dayId: string, blockNum: number
             weight: row.weight, reps: row.reps, isCompleted: !!row.is_completed,
           }
         }
-        return { id, logs }
+        return { id, logs, athleticWarmups: rows[0].athletic_warmups }
       }),
-      (id, row, remove) => withWriteLock(async () => {
+      (id, row, remove, loggedAt) => withWriteLock(async () => {
         const db = await getDb()
         if (remove) {
           await db.execute(`DELETE FROM set_logs WHERE id = ? AND workout_log_id = ?`, [row.id, id])
         } else {
           await db.execute(
-            `INSERT OR REPLACE INTO set_logs (id, workout_log_id, exercise_id, set_index, weight, reps, is_completed) VALUES (?, ?, ?, ?, ?, ?, ?)`,
-            [row.id, id, row.exerciseId, row.setIndex, row.weight, row.reps, row.isCompleted ? 1 : 0],
+            `INSERT OR REPLACE INTO set_logs (id, workout_log_id, exercise_id, set_index, weight, reps, is_completed, logged_at)
+             VALUES (?, ?, ?, ?, ?, ?, ?, datetime(? / 1000, 'unixepoch'))`,
+            [row.id, id, row.exerciseId, row.setIndex, row.weight, row.reps, row.isCompleted ? 1 : 0, loggedAt],
           )
         }
       }),
@@ -84,14 +85,15 @@ export function useWorkoutLog(programId: string, dayId: string, blockNum: number
   }, [session])
 
   const getSetLog = useCallback((exerciseId: string, setIndex: number) => snapshot.logs[`${exerciseId}_${setIndex}`], [snapshot.logs])
-  const getCompletionPercentage = useCallback((exercises: Array<{ id: string; totalSets: number }>) => {
+  const getCompletionPercentage = useCallback((exercises: Array<{ id: string; totalSets: number }>, logs = snapshot.logs) => {
     let total = 0
     let done = 0
     for (const ex of exercises) {
       total += ex.totalSets
-      for (let i = 0; i < ex.totalSets; i++) if (snapshot.logs[`${ex.id}_${i}`]?.isCompleted) done++
+      for (let i = 0; i < ex.totalSets; i++) if (logs[`${ex.id}_${i}`]?.isCompleted) done++
     }
-    return total ? Math.round(done / total * 100) : 0
+    if (!total) return 0
+    return done === total ? 100 : Math.min(99, Math.round(done / total * 100))
   }, [snapshot.logs])
   const retry = useCallback(async () => {
     await Promise.all([...sessions.values()].map((item) => item.retry()))
@@ -99,6 +101,13 @@ export function useWorkoutLog(programId: string, dayId: string, blockNum: number
 
   return {
     workoutLogId: snapshot.loading ? null : snapshot.id,
+    athleticWarmups: snapshot.athleticWarmups,
+    confirmWarmups: async (count: 2 | 3) => {
+      await withTransaction(async db => {
+        await db.execute('UPDATE workout_logs SET athletic_warmups = ? WHERE id = ? AND athletic_warmups IS NULL', [count, snapshot.id])
+      })
+      await session.load()
+    },
     setLogs: snapshot.logs,
     loading: snapshot.loading,
     saving: snapshot.saving,
@@ -107,7 +116,10 @@ export function useWorkoutLog(programId: string, dayId: string, blockNum: number
     flush: flushWorkoutWrites,
     getSetLog,
     upsertSetLog: session.edit,
-    toggleComplete: session.toggle,
+    toggleComplete: (...args: Parameters<typeof session.toggle>) => {
+      session.toggle(...args)
+      return session.getSnapshot().logs
+    },
     clearSet: session.clear,
     getCompletionPercentage,
   }
