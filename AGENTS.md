@@ -7,7 +7,7 @@ This file provides guidance to Codex (Codex.ai/code) when working with code in t
 Use these roles for Forge until the routing plan is revisited. Keep provider bindings in configuration. Prefer the included subscription capacity and delegate only when the work warrants it.
 
 - **Lead — GPT-6.3 Astra via Codex subscription.** Own design, integration, verification and delivery. Keep focused work with the lead.
-- **Independent reviewer — Gemini 4 Carbon.** Review consequential changes across layers, including data integrity and user-facing workflows. Request evidence and reproduction steps, not a second implementation.
+- **Mission-critical reviewer — Gemini 4 Carbon (metered Google API).** Use only for a targeted independent review that meets the risk criteria below. Never use as a routine second opinion.
 - **Advanced open-weight worker — Kimi K3.1 Pro.** Use for difficult, self-contained design or implementation work when the exact Pro route is available. K3.1 is not a substitute for Pro.
 - **General-purpose worker — Amazon Ergo.** Assign bounded features, hooks, queries and integration tests with clear acceptance criteria.
 - **Economy worker — Qwen3 Coder Next.** Assign mechanical edits, fixtures and other deterministic tasks with fixed inputs.
@@ -15,7 +15,20 @@ Use these roles for Forge until the routing plan is revisited. Keep provider bin
 
 After two failed attempts, reassess the cause and choose a discriminating test before escalating. Respect the user's budget and data boundaries. If a required route is unavailable, report the gap rather than silently substituting another model or provider.
 
-Prefer deterministic tests. Before merging migrations or changes to persisted workout history, obtain independent review from a different model family or a human. Prefer Carbon when independent of the implementation. Resolve disagreements with evidence, not votes.
+Prefer deterministic tests. Before merging migrations or changes to persisted workout history, obtain independent review from a different model family or a human. This requirement alone does not trigger Carbon. Resolve disagreements with evidence, not votes.
+
+### When to use Carbon
+
+Require both a credible failure path to one of the outcomes below **and** a specific unresolved question that focused tests or a lower-cost independent review cannot adequately answer:
+
+- **Irreversible data loss or silent corruption:** an upgrade, import, reset, rollback or interrupted write could erase, duplicate or misattribute saved workouts or training maxes.
+- **Privacy or security breach:** a change to permissions, sharing or the native bridge could expose private records or allow unauthorized access.
+- **Unusable upgrade:** an existing installation could fail to launch, open its database or save workouts, with no safe recovery that preserves history.
+- **Unsafe prescriptions:** a unit conversion, plate calculation or progression rule could silently prescribe a dangerously heavy load.
+
+Before dispatch, state the failure path, remaining uncertainty and files in scope. Use one reviewer for one pass over the relevant diff, callers and test evidence. Ask for concrete failure scenarios and reproduction steps, not implementation. Do not repeat the review unless a material change introduces a new qualifying risk.
+
+Routine UI work, read-only reports, refactors, test updates, release builds and deployments do not qualify on their own. Neither do diff size, two failed attempts or a request for a general repo review. Do not run repository-wide Carbon sweeps or automatic before-and-after reviews.
 
 ## Project Overview
 
